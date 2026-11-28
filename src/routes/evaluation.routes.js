@@ -84,10 +84,10 @@ router.get('/:id', getEvaluationById);
 // POST /evaluations
 router.post('/', requirePermission('record_evaluations'), createValidators, validate, createEvaluation);
 
-// PUT  /evaluations/:id
-router.put('/:id', updateValidators, validate, updateEvaluation);
+// PUT  /evaluations/:id — نفس صلاحية الإضافة (كان التعديل مفتوحاً لأي admin).
+router.put('/:id', requirePermission('record_evaluations'), updateValidators, validate, updateEvaluation);
 
-// DELETE /evaluations/:id
-router.delete('/:id', deleteEvaluation);
+// DELETE /evaluations/:id — نفس صلاحية الإضافة (كان الحذف مفتوحاً لأي admin).
+router.delete('/:id', requirePermission('record_evaluations'), deleteEvaluation);
 
 module.exports = router;

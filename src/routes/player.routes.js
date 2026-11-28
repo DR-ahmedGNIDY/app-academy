@@ -18,6 +18,7 @@ const {
   togglePlayerAccount,
   getAccountStats,
 } = require('../controllers/playerAccountAdmin.controller');
+const { getEvaluationsByPlayer } = require('../controllers/evaluation.controller');
 const { protect, requirePermission } = require('../middleware/auth.middleware');
 const validate = require('../middleware/validate');
 const { uploadPlayerImage } = require('../config/cloudinary');
@@ -111,6 +112,14 @@ router.get('/account-stats', getAccountStats);
 
 // GET  /players/:id
 router.get('/:id', getPlayerById);
+
+// GET  /players/:id/evaluations — مسار بديل لـ GET /evaluations/player/:playerId.
+// نسخ التطبيق القديمة (APK/Windows) تطلب سجل التقييمات من هذا المسار، وكان
+// غير موجود فيردّ 404 عند "عرض كل التقييمات". نفس الـ handler ونفس فحص العزل.
+router.get('/:id/evaluations', (req, res, next) => {
+  req.params.playerId = req.params.id;
+  return getEvaluationsByPlayer(req, res, next);
+});
 
 // ─── Player account management (Player Portal) — إضافي بالكامل ──────────────
 

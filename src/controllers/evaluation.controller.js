@@ -5,6 +5,7 @@ const { sendSuccess, sendPaginated } = require('../utils/apiResponse');
 const logger = require('../utils/logger');
 const { logActivity } = require('../utils/activityLogger');
 const { notify } = require('../utils/notificationService');
+const { MAX_ACADEMY_EVALUATIONS_LIMIT, evaluationDateRange } = require('../utils/evaluationQuery');
 
 // ─── Helper: verify player belongs to academy ────────────────────────────────
 const verifyPlayerAcademy = async (playerId, academyId, next) => {
@@ -207,21 +208,21 @@ const getEvaluationsByAcademy = async (req, res, next) => {
   if (!academyId) return next(new AppError('معرّف الأكاديمية مطلوب', 400));
 
   const page = Math.max(1, parseInt(req.query.page) || 1);
-  const limit = Math.min(200, Math.max(1, parseInt(req.query.limit) || 50));
+  // التقارير (PDF/Excel) تطلب 500 دفعة واحدة؛ الحد القديم 200 كان يقطعها بصمت.
+  const limit = Math.min(MAX_ACADEMY_EVALUATIONS_LIMIT, Math.max(1, parseInt(req.query.limit) || 50));
   const skip = (page - 1) * limit;
 
-  // Optional date range filters
-  const dateFilter = {};
-  if (req.query.startDate) dateFilter.$gte = new Date(req.query.startDate);
-  if (req.query.endDate) dateFilter.$lte = new Date(req.query.endDate);
+  // نطاق التاريخ على تاريخ التقييم نفسه (وليس تاريخ الإدخال) حتى يظهر التقييم
+  // المُسجَّل بتاريخ سابق في فترته الصحيحة.
+  const dateFilter = evaluationDateRange(req.query.startDate, req.query.endDate);
 
   const query = { academyId };
-  if (Object.keys(dateFilter).length) query.created_at = dateFilter;
+  if (dateFilter) query.evaluationDate = dateFilter;
 
   const [evaluations, total] = await Promise.all([
     Evaluation.find(query)
       .populate('playerId', 'fullName playerCode')
-      .sort({ created_at: -1 })
+      .sort({ evaluationDate: -1, created_at: -1 })
       .skip(skip)
       .limit(limit),
     Evaluation.countDocuments(query),

@@ -1,5 +1,12 @@
 const mongoose = require('mongoose');
 
+// المعرّف الأصلي لمرجع populate لم يُعثر على وثيقته (null) — حتى لا يصل
+// الحقل فارغاً للواجهة فتنهار قراءة التقييم (`as String`). '' لو غير معروف.
+const originalRefId = (doc, path) => {
+  const id = typeof doc?.populated === 'function' ? doc.populated(path) : null;
+  return id ? String(id) : '';
+};
+
 const evaluationSchema = new mongoose.Schema(
   {
     academyId: {
@@ -74,9 +81,17 @@ const evaluationSchema = new mongoose.Schema(
           ret.playerCode = ret.playerId.playerCode;
           ret.playerId = ret.playerId._id?.toString();
         } else {
-          ret.playerId = ret.playerId?.toString();
+          ret.playerId = ret.playerId ? ret.playerId.toString() : originalRefId(doc, 'playerId');
         }
-        ret.evaluatorId = ret.evaluatorId?.toString();
+        // evaluatorId المُعبَّأ (populate) يُرسل كـ { _id, name } — الواجهة (حتى
+        // النسخ القديمة) تقرأ الـ Map وتعرض اسم المقيِّم. كان يُحوَّل بـ toString()
+        // فيصل النص "[object Object]" ويختفي الاسم. وغير المُعبَّأ يُرسل كنص.
+        const ev = ret.evaluatorId;
+        if (ev && typeof ev === 'object' && !(ev instanceof mongoose.Types.ObjectId) && ev._id !== undefined) {
+          ret.evaluatorId = { _id: String(ev._id), name: ev.name ?? null };
+        } else {
+          ret.evaluatorId = ev ? String(ev) : originalRefId(doc, 'evaluatorId');
+        }
         delete ret.__v;
         return ret;
       },
@@ -97,6 +112,8 @@ evaluationSchema.index({ playerId: 1 });
 evaluationSchema.index({ academyId: 1 });
 evaluationSchema.index({ playerId: 1, evaluationDate: -1 });
 evaluationSchema.index({ academyId: 1, playerId: 1 });
+// تقارير الأكاديمية تفلتر وترتّب بتاريخ التقييم.
+evaluationSchema.index({ academyId: 1, evaluationDate: -1 });
 
 const Evaluation = mongoose.model('Evaluation', evaluationSchema);
 module.exports = Evaluation;
