@@ -8,8 +8,10 @@ const {
   updateEvaluation,
   deleteEvaluation,
   getEvaluationsByAcademy,
+  getCriteria,
+  updateCriteriaHandler,
 } = require('../controllers/evaluation.controller');
-const { protect, requirePermission } = require('../middleware/auth.middleware');
+const { protect, requirePermission, restrictTo } = require('../middleware/auth.middleware');
 const { blockIfNotWritable } = require('../middleware/subscriptionGuard');
 const validate = require('../middleware/validate');
 
@@ -23,6 +25,10 @@ router.use(blockIfNotWritable);
 // ─── Validators ──────────────────────────────────────────────────────────────
 
 const createValidators = [
+  // التطبيق الجديد يرسل scores [{key,value}] حسب بنود الأكاديمية؛ القديم يرسل
+  // الحقول الخمسة. التحقق الكامل (وجود كل البنود) في الـ controller.
+  body('scores').optional().isArray({ max: 8 }).withMessage('درجات التقييم غير صحيحة'),
+  body('scores.*.value').optional().isFloat({ min: 1, max: 10 }).withMessage('الدرجة يجب أن تكون بين 1 و 10'),
   body('playerId')
     .notEmpty().withMessage('معرّف اللاعب مطلوب')
     .isMongoId().withMessage('معرّف اللاعب غير صحيح'),
@@ -30,19 +36,19 @@ const createValidators = [
     .optional()
     .isISO8601().withMessage('تاريخ التقييم غير صحيح'),
   body('fitness')
-    .notEmpty().withMessage('تقييم اللياقة مطلوب')
+    .optional({ nullable: true })
     .isFloat({ min: 1, max: 10 }).withMessage('تقييم اللياقة يجب أن يكون بين 1 و 10'),
   body('basicSkills')
-    .notEmpty().withMessage('تقييم المهارات الأساسية مطلوب')
+    .optional({ nullable: true })
     .isFloat({ min: 1, max: 10 }).withMessage('تقييم المهارات الأساسية يجب أن يكون بين 1 و 10'),
   body('attack')
-    .notEmpty().withMessage('تقييم الهجوم مطلوب')
+    .optional({ nullable: true })
     .isFloat({ min: 1, max: 10 }).withMessage('تقييم الهجوم يجب أن يكون بين 1 و 10'),
   body('defense')
-    .notEmpty().withMessage('تقييم الدفاع مطلوب')
+    .optional({ nullable: true })
     .isFloat({ min: 1, max: 10 }).withMessage('تقييم الدفاع يجب أن يكون بين 1 و 10'),
   body('commitment')
-    .notEmpty().withMessage('تقييم الالتزام مطلوب')
+    .optional({ nullable: true })
     .isFloat({ min: 1, max: 10 }).withMessage('تقييم الالتزام يجب أن يكون بين 1 و 10'),
 ];
 
@@ -77,6 +83,16 @@ router.get('/player/:playerId/latest', getLatestEvaluation);
 
 // GET  /evaluations/academy/:academyId     — MUST be before /:id
 router.get('/academy/:academyId', getEvaluationsByAcademy);
+
+// GET/PUT /evaluations/criteria — بنود التقييم المخصّصة (قبل /:id)
+router.get('/criteria', getCriteria);
+router.put(
+  '/criteria',
+  restrictTo('super_admin', 'academy_admin'),
+  [body('criteria').isArray({ min: 1, max: 8 }).withMessage('من 1 إلى 8 بنود')],
+  validate,
+  updateCriteriaHandler
+);
 
 // GET  /evaluations/:id
 router.get('/:id', getEvaluationById);

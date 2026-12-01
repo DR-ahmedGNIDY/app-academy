@@ -7,6 +7,7 @@ const Academy = require('../models/academy.model');
 const { sendSuccess } = require('../utils/apiResponse');
 const { paymentState, REMAINING_EXPR, round2 } = require('../utils/subscriptionPayments');
 const { freezeState } = require('../utils/subscriptionFreeze');
+const { scoresOf } = require('../utils/evaluationCriteria');
 
 const daysBetween = (future) => {
   if (!future) return 0;
@@ -125,6 +126,8 @@ const getPlayerDashboard = async (req, res, next) => {
         defense: e.defense,
         commitment: e.commitment,
         average: e.average,
+        // بنود التقييم باسمها وقت التقييم (مخصّصة لكل أكاديمية).
+        scores: scoresOf(e),
         notes: e.notes || '',
       })),
       latestEvaluation,

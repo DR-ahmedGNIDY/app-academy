@@ -111,6 +111,22 @@ const academySchema = new mongoose.Schema(
         message: 'يجب اختيار رياضة واحدة على الأقل',
       },
     },
+    // بنود التقييم المخصّصة (حتى 8). غيابها = البنود الخمسة الافتراضية.
+    // البند المحذوف يبقى isActive:false علشان تاريخ التقييمات.
+    evaluationCriteria: {
+      type: [
+        new mongoose.Schema(
+          {
+            key: { type: String, required: true, trim: true },
+            label: { type: String, required: true, trim: true, maxlength: 40 },
+            order: { type: Number, default: 0 },
+            isActive: { type: Boolean, default: true },
+          },
+          { _id: false }
+        ),
+      ],
+      default: undefined,
+    },
     isActive: {
       type: Boolean,
       default: true,

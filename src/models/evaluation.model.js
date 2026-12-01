@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { scoresOf, averageOf, legacyFields } = require('../utils/evaluationCriteria');
 
 // المعرّف الأصلي لمرجع populate لم يُعثر على وثيقته (null) — حتى لا يصل
 // الحقل فارغاً للواجهة فتنهار قراءة التقييم (`as String`). '' لو غير معروف.
@@ -31,33 +32,43 @@ const evaluationSchema = new mongoose.Schema(
     },
     fitness: {
       type: Number,
-      required: [true, 'تقييم اللياقة مطلوب'],
       min: [1, 'الحد الأدنى للتقييم هو 1'],
       max: [10, 'الحد الأقصى للتقييم هو 10'],
     },
     basicSkills: {
       type: Number,
-      required: [true, 'تقييم المهارات الأساسية مطلوب'],
       min: [1, 'الحد الأدنى للتقييم هو 1'],
       max: [10, 'الحد الأقصى للتقييم هو 10'],
     },
     attack: {
       type: Number,
-      required: [true, 'تقييم الهجوم مطلوب'],
       min: [1, 'الحد الأدنى للتقييم هو 1'],
       max: [10, 'الحد الأقصى للتقييم هو 10'],
     },
     defense: {
       type: Number,
-      required: [true, 'تقييم الدفاع مطلوب'],
       min: [1, 'الحد الأدنى للتقييم هو 1'],
       max: [10, 'الحد الأقصى للتقييم هو 10'],
     },
     commitment: {
       type: Number,
-      required: [true, 'تقييم الالتزام مطلوب'],
       min: [1, 'الحد الأدنى للتقييم هو 1'],
       max: [10, 'الحد الأقصى للتقييم هو 10'],
+    },
+    // درجات البنود باسمها وقت التقييم (بنود الأكاديمية المخصّصة).
+    // التقييم القديم بلا scores يُقرأ من الحقول الخمسة.
+    scores: {
+      type: [
+        new mongoose.Schema(
+          {
+            key: { type: String, required: true },
+            label: { type: String, required: true },
+            value: { type: Number, required: true, min: [1, 'الحد الأدنى للتقييم هو 1'], max: [10, 'الحد الأقصى للتقييم هو 10'] },
+          },
+          { _id: false }
+        ),
+      ],
+      default: undefined,
     },
     average: {
       type: Number,
@@ -92,6 +103,12 @@ const evaluationSchema = new mongoose.Schema(
         } else {
           ret.evaluatorId = ev ? String(ev) : originalRefId(doc, 'evaluatorId');
         }
+        // scores دائماً (القديم يُحوَّل من الحقول الخمسة)، والحقول الخمسة دائماً
+        // لأن نسخ التطبيق القديمة تقرأها بلا null-check (البند الغائب = المتوسط).
+        const scores = scoresOf(ret);
+        ret.scores = scores;
+        if (ret.average === undefined || ret.average === null) ret.average = averageOf(scores);
+        Object.assign(ret, legacyFields(scores, ret.average));
         delete ret.__v;
         return ret;
       },
@@ -101,9 +118,8 @@ const evaluationSchema = new mongoose.Schema(
 
 // Auto-calculate average before save
 evaluationSchema.pre('save', function (next) {
-  this.average = parseFloat(
-    ((this.fitness + this.basicSkills + this.attack + this.defense + this.commitment) / 5).toFixed(2)
-  );
+  // متوسط البنود الموجودة في التقييم نفسه (مخصّصة أو الخمسة القديمة).
+  this.average = averageOf(scoresOf(this));
   next();
 });
 

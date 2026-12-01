@@ -12,6 +12,7 @@ const Subscription = require('../../models/subscription.model');
 const Attendance = require('../../models/attendance.model');
 const Match = require('../../models/match.model');
 const Evaluation = require('../../models/evaluation.model');
+const { scoresOf, averageOf } = require('../evaluationCriteria');
 const { paymentState } = require('../subscriptionPayments');
 const { freezeState } = require('../subscriptionFreeze');
 const { getDashboardStats } = require('../../controllers/dashboard.controller');
@@ -158,7 +159,7 @@ async function playerDetails({ playerId }, ctx) {
   const [subs, lastEval, attendance, stats] = await Promise.all([
     Subscription.find({ playerId: player._id }).sort({ startDate: -1 }).limit(3).lean(),
     Evaluation.findOne({ playerId: player._id }).sort({ created_at: -1 })
-      .select('fitness basicSkills attack defense commitment notes created_at evaluationDate').lean(),
+      .select('fitness basicSkills attack defense commitment scores average notes created_at evaluationDate').lean(),
     callController(getPlayerAttendanceSummary, ctx, { params: { id: String(player._id) } })
       .then((b) => b.data?.stats || null).catch(() => null),
     callController(getPlayerStats, ctx, { params: { playerId: String(player._id) } })
@@ -196,8 +197,9 @@ async function playerDetails({ playerId }, ctx) {
     attendanceThisSubscription: attendance,
     latestEvaluation: lastEval ? {
       date: day(lastEval.evaluationDate || lastEval.created_at),
-      fitness: lastEval.fitness, basicSkills: lastEval.basicSkills, attack: lastEval.attack,
-      defense: lastEval.defense, commitment: lastEval.commitment,
+      // بنود التقييم باسمها (مخصّصة لكل أكاديمية؛ القديم = البنود الخمسة).
+      scores: scoresOf(lastEval).map((x) => ({ item: x.label, score: x.value })),
+      average: lastEval.average ?? averageOf(scoresOf(lastEval)),
     } : null,
     matchStats: stats ? {
       matches: stats.summary?.matches || 0,
