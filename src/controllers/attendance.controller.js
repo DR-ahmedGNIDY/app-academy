@@ -9,6 +9,8 @@ const { logActivity } = require('../utils/activityLogger');
 const { notify } = require('../utils/notificationService');
 const escapeRegex = require('../utils/escapeRegex');
 const { activeFreeze, planResume, frozenDayRanges } = require('../utils/subscriptionFreeze');
+const Group = require('../models/group.model');
+const { buildRosterRows } = require('../utils/attendanceRoster');
 
 // أسماء أيام الأسبوع العربية مرتبطة بـ Date.getDay() (0 = الأحد ... 6 = السبت)
 // مطابقة تماماً للقيم المخزّنة في player.attendanceDays و SportsConstants.weekDays.
@@ -632,6 +634,60 @@ const searchAttendancePlayers = async (req, res, next) => {
   });
 };
 
+// ─── GET /attendance/roster?groupId=&date= ─────────────────────────────────────
+// قائمة لاعبي الأكاديمية للتحضير من الشاشة (زر "قائمة اللاعبين" تحت البحث بالاسم).
+// طلب واحد: لاعبون + حضور اليوم + آخر اشتراك لكل لاعب + أسماء المجموعات.
+// groupId=none ⇒ اللاعبون بلا مجموعة. التحضير نفسه عبر POST /attendance كالمسح.
+const getAttendanceRoster = async (req, res, next) => {
+  const academyId = resolveAcademyId(req);
+  if (!academyId) return next(new AppError('معرّف الأكاديمية مطلوب', 400));
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || ''))
+    ? String(req.query.date) : serverDateStr();
+
+  const playerFilter = { academyId, isActive: true };
+  const groupId = String(req.query.groupId || '').trim();
+  if (groupId === 'none') playerFilter.groupId = null;
+  else if (groupId) {
+    if (!mongoose.Types.ObjectId.isValid(groupId)) return next(new AppError('معرّف المجموعة غير صحيح', 400));
+    playerFilter.groupId = groupId;
+  }
+
+  const players = await Player.find(playerFilter)
+    .select('fullName playerCode image_url sport groupId attendanceDays')
+    .sort({ fullName: 1 })
+    .lean();
+  const ids = players.map((p) => p._id);
+  const academyOid = new mongoose.Types.ObjectId(String(academyId));
+
+  const [records, latest, groups] = await Promise.all([
+    ids.length
+      ? Attendance.find({ academyId, date, playerId: { $in: ids } }).select('playerId kind time').lean()
+      : [],
+    ids.length
+      ? Subscription.aggregate([
+        { $match: { academyId: academyOid, playerId: { $in: ids } } },
+        { $sort: { endDate: -1 } },
+        { $group: { _id: '$playerId', sub: { $first: '$$ROOT' } } },
+        { $project: { 'sub.endDate': 1, 'sub.exhaustedAt': 1, 'sub.freezes': 1 } },
+      ])
+      : [],
+    Group.find({ academyId }).select('name order').sort({ order: 1, name: 1 }).lean(),
+  ]);
+
+  const latestSubs = {};
+  for (const row of latest) latestSubs[String(row._id)] = row.sub;
+  const groupNames = {};
+  for (const g of groups) groupNames[String(g._id)] = g.name;
+
+  return sendSuccess(res, {
+    data: {
+      ...buildRosterRows({ players, records, latestSubs, groups: groupNames, date }),
+      groups: groups.map((g) => ({ _id: String(g._id), name: g.name })),
+    },
+    message: 'تم جلب قائمة اللاعبين بنجاح',
+  });
+};
+
 // ─── GET /attendance/player/:id/summary ────────────────────────────────────────
 // ملخص حضور اللاعب في اشتراكه الأخير: نشط → منذ بدايته، منتهي → الاشتراك السابق.
 const getPlayerAttendanceSummary = async (req, res, next) => {
@@ -684,6 +740,7 @@ module.exports = {
   getAttendance,
   getAttendanceReport,
   searchAttendancePlayers,
+  getAttendanceRoster,
   getPlayerAttendanceSummary,
   deleteAttendance,
   refreshPlayerQuotas,

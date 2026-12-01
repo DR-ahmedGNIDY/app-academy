@@ -5,6 +5,7 @@ const {
   getAttendance,
   getAttendanceReport,
   searchAttendancePlayers,
+  getAttendanceRoster,
   getPlayerAttendanceSummary,
   deleteAttendance,
 } = require('../controllers/attendance.controller');
@@ -48,6 +49,9 @@ const recordValidators = [
 // عزل الأكاديمية يبقى مضموناً داخل getAttendanceReport (super_admin وحده
 // يمرّر academyId؛ غيره مقيَّد بأكاديميته).
 router.get('/report', getAttendanceReport);
+
+// GET /attendance/roster?groupId=&date=  ← قائمة اللاعبين للتحضير (مع فلتر المجموعات)
+router.get('/roster', getAttendanceRoster);
 
 // GET /attendance/players?search=  ← بحث لاعب لسجل الحضور
 router.get('/players', searchAttendancePlayers);
