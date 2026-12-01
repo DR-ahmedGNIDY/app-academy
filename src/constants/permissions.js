@@ -10,4 +10,6 @@ module.exports = [
   'use_store',
   'view_reports',
   'view_dashboard_revenue',
+  // إعطاء خصم على اشتراك لاعب (مدير الأكاديمية يملكها دائماً).
+  'give_discounts',
 ];

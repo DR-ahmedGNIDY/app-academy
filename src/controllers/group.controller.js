@@ -1,5 +1,7 @@
+const mongoose = require('mongoose');
 const Group = require('../models/group.model');
 const Player = require('../models/player.model');
+const Staff = require('../models/staff.model');
 const Academy = require('../models/academy.model');
 const AppError = require('../utils/AppError');
 const { sendSuccess, sendPaginated } = require('../utils/apiResponse');
@@ -28,6 +30,58 @@ const assertAccess = (req, group) => {
   ) {
     throw new AppError('ليس لديك صلاحية للوصول إلى هذه المجموعة', 403);
   }
+};
+
+// المدرب يُعرض باسمه (populate خفيف لاسم الموظف فقط).
+const COACH_POPULATE = { path: 'coachId', select: 'fullName' };
+
+// سعر المجموعة يحدده مدير الأكاديمية (أو super_admin) فقط — حساب admin يعدّل
+// باقي بيانات المجموعة لكن لا يغيّر سعر اشتراكها.
+const canSetGroupPrice = (req) =>
+  req.user.role === 'super_admin' || req.user.role === 'academy_admin';
+
+/**
+ * يطبّق المدرب وسعر المجموعة من body على وثيقة المجموعة (إنشاء/تعديل).
+ * يرجّع AppError أو null. الحقول غير المُرسلة لا تُلمس.
+ */
+const applyCoachAndPrice = async (req, group) => {
+  const body = req.body;
+
+  if (body.coachId !== undefined) {
+    if (body.coachId === null || body.coachId === '') {
+      group.coachId = null;
+    } else {
+      if (!mongoose.Types.ObjectId.isValid(body.coachId)) {
+        return new AppError('معرّف المدرب غير صحيح', 400);
+      }
+      const coach = await Staff.findById(body.coachId).select('academyId isActive');
+      if (!coach || coach.isActive === false ||
+          coach.academyId.toString() !== group.academyId.toString()) {
+        return new AppError('المدرب غير موجود في هذه الأكاديمية', 400);
+      }
+      group.coachId = coach._id;
+    }
+  }
+
+  const touchesPrice = body.customPriceEnabled !== undefined || body.customPrice !== undefined;
+  if (touchesPrice) {
+    if (!canSetGroupPrice(req)) {
+      return new AppError('تعديل سعر اشتراك المجموعة متاح لمدير الأكاديمية فقط', 403);
+    }
+    if (body.customPriceEnabled !== undefined) {
+      group.customPriceEnabled = body.customPriceEnabled === true || body.customPriceEnabled === 'true';
+    }
+    if (body.customPrice !== undefined) {
+      group.customPrice = body.customPrice === null || body.customPrice === ''
+        ? null
+        : Number(body.customPrice);
+    }
+    if (group.customPriceEnabled &&
+        (group.customPrice === null || !Number.isFinite(group.customPrice) || group.customPrice < 0)) {
+      return new AppError('اكتب سعر اشتراك المجموعة', 400);
+    }
+  }
+  return null;
 };
 
 // يُرفق playersCount / occupationRate المحسوبتين وقت القراءة (لا تُخزَّنان في الوثيقة).
@@ -68,7 +122,7 @@ const getGroups = async (req, res, next) => {
   }
 
   const [groups, total] = await Promise.all([
-    Group.find(filter).sort({ order: 1, created_at: -1 }).skip(skip).limit(limit),
+    Group.find(filter).populate(COACH_POPULATE).sort({ order: 1, created_at: -1 }).skip(skip).limit(limit),
     Group.countDocuments(filter),
   ]);
 
@@ -89,7 +143,7 @@ const getGroupsByAcademy = async (req, res, next) => {
 
   const filter = { academyId };
 
-  const groups = await Group.find(filter).sort({ order: 1, name: 1 });
+  const groups = await Group.find(filter).populate(COACH_POPULATE).sort({ order: 1, name: 1 });
   const data = await withOccupancy(groups);
 
   return sendSuccess(res, { data, message: 'تم جلب المجموعات بنجاح' });
@@ -97,7 +151,7 @@ const getGroupsByAcademy = async (req, res, next) => {
 
 // ─── GET /groups/:id ──────────────────────────────────────────────────────────
 const getGroupById = async (req, res, next) => {
-  const group = await Group.findById(req.params.id);
+  const group = await Group.findById(req.params.id).populate(COACH_POPULATE);
   if (!group) return next(new AppError('المجموعة غير موجودة', 404));
 
   assertAccess(req, group);
@@ -134,7 +188,11 @@ const createGroup = async (req, res, next) => {
   if (req.body.isActive !== undefined) groupData.isActive = req.body.isActive;
   // المجموعة الجديدة تُلحق في نهاية ترتيب الأكاديمية.
   groupData.order = await Group.countDocuments({ academyId });
-  const group = await Group.create(groupData);
+  const group = new Group(groupData);
+  const coachPriceError = await applyCoachAndPrice(req, group);
+  if (coachPriceError) return next(coachPriceError);
+  await group.save();
+  await group.populate(COACH_POPULATE);
 
   logger.info(`Group created: ${group.name}`);
   logActivity(req, {
@@ -158,8 +216,11 @@ const updateGroup = async (req, res, next) => {
       group[field] = req.body[field] === '' ? null : req.body[field];
     }
   }
+  const coachPriceError = await applyCoachAndPrice(req, group);
+  if (coachPriceError) return next(coachPriceError);
 
   await group.save();
+  await group.populate(COACH_POPULATE);
 
   logger.info(`Group updated: ${group.name}`);
   logActivity(req, {
@@ -257,7 +318,34 @@ const movePlayers = async (req, res, next) => {
   });
 };
 
+// ─── GET /groups/coach-options ────────────────────────────────────────────────
+// قائمة الموظفين النشطين لاختيار مدرب المجموعة. مسارات /staff لمدير الأكاديمية
+// فقط، بينما admin يعدّل المجموعات — فنعرض هنا الاسم والوظيفة فقط.
+// من وظيفته فيها "مدرب" يظهر أولاً.
+const getCoachOptions = async (req, res, next) => {
+  const academyId = resolveAcademyFilter(req);
+  const staff = await Staff.find({ academyId, isActive: true })
+    .select('fullName position')
+    .sort({ fullName: 1 })
+    .lean();
+  const data = sortCoachOptions(staff.map((s) => ({
+    _id: s._id.toString(),
+    fullName: s.fullName,
+    position: s.position || '',
+  })));
+  return sendSuccess(res, { data, message: 'تم جلب المدربين بنجاح' });
+};
+
+// المدربون أولاً ثم الباقي، مع الحفاظ على الترتيب الأبجدي داخل كل قسم.
+const sortCoachOptions = (list) => {
+  const isCoach = (s) => /مدرب|كابتن|coach/i.test(s.position || '');
+  return [...list.filter(isCoach), ...list.filter((s) => !isCoach(s))];
+};
+
 module.exports = {
+  getCoachOptions,
+  sortCoachOptions,
+  applyCoachAndPrice,
   getGroups,
   getGroupsByAcademy,
   getGroupById,

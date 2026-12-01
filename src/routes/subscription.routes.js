@@ -6,6 +6,7 @@ const {
   deleteSubscription,
   getSubscriptionById,
   getSubscriptionsByPlayer,
+  getSubscriptionDefaults,
   getSubscriptionsByAcademy,
   getAcademyPlayerStatusMap,
   getRevenueSummary,
@@ -86,6 +87,13 @@ const createValidators = [
   body('paymentMethod')
     .optional({ nullable: true })
     .isIn(PAYMENT_METHODS).withMessage('طريقة الدفع غير صحيحة'),
+  // الخصم (اختياري) — amount هو المطلوب بعد الخصم.
+  body('discountAmount')
+    .optional({ nullable: true, checkFalsy: true })
+    .isFloat({ min: 0 }).withMessage('مبلغ الخصم غير صحيح'),
+  body('discountReason')
+    .optional({ nullable: true })
+    .isLength({ max: 100 }).withMessage('سبب الخصم طويل جداً'),
 ];
 
 const paymentValidators = [
@@ -113,6 +121,9 @@ const notesValidators = [
 
 // GET  /subscriptions/player/:playerId
 router.get('/player/:playerId', getSubscriptionsByPlayer);
+
+// GET  /subscriptions/player/:playerId/defaults — السعر المقترح (سعر المجموعة أو آخر سعر)
+router.get('/player/:playerId/defaults', getSubscriptionDefaults);
 
 // GET  /subscriptions/academy/:academyId/player-status — خريطة playerId → active/expired
 router.get('/academy/:academyId/player-status', restrictTo('super_admin', 'academy_admin'), getAcademyPlayerStatusMap);

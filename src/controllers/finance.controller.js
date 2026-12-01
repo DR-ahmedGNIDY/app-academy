@@ -88,6 +88,13 @@ async function periodFigures(academyId, range, { detailed = false } = {}) {
   for (const r of subsByMethod) cashbox[r._id] = round2(r.total);
   summary.cashbox = cashbox;
   summary.payroll.pendingDue = sumRows(payrollPendingRows);
+  // الخصومات الممنوحة في الفترة (بتاريخ تسجيل الاشتراك) — معلومة فقط، لا تُطرح
+  // من الإيرادات ثانيةً: الإيراد = المُحصَّل فعلاً، والخصم لم يُحصَّل أصلاً.
+  const [disc] = await Subscription.aggregate([
+    { $match: { ...acad, created_at: between, 'discount.amount': { $gt: 0 } } },
+    { $group: { _id: null, total: { $sum: '$discount.amount' }, count: { $sum: 1 } } },
+  ]);
+  summary.discountsGiven = { total: round2(disc?.total ?? 0), count: disc?.count ?? 0 };
   return summary;
 }
 

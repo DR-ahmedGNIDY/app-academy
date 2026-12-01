@@ -112,6 +112,24 @@ const subscriptionSchema = new mongoose.Schema(
       type: Number,
       min: [0, 'المبلغ المدفوع لا يمكن أن يكون سالباً'],
     },
+    // الخصم: amount = المطلوب بعد الخصم، baseAmount = السعر قبله.
+    // غيابهما (اشتراك قديم أو بلا خصم) = لا خصم.
+    baseAmount: {
+      type: Number,
+      min: [0, 'السعر الأصلي لا يمكن أن يكون سالباً'],
+      default: undefined,
+    },
+    discount: {
+      type: new mongoose.Schema(
+        {
+          amount: { type: Number, required: true, min: [0, 'الخصم لا يمكن أن يكون سالباً'] },
+          reason: { type: String, trim: true, maxlength: [100, 'سبب الخصم طويل جداً'], default: '' },
+          byName: { type: String, trim: true, default: '' },
+        },
+        { _id: false }
+      ),
+      default: undefined,
+    },
   },
   {
     timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },

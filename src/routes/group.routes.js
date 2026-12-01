@@ -9,6 +9,7 @@ const {
   deleteGroup,
   reorderGroups,
   movePlayers,
+  getCoachOptions,
 } = require('../controllers/group.controller');
 const { protect, restrictTo } = require('../middleware/auth.middleware');
 const { blockIfNotWritable } = require('../middleware/subscriptionGuard');
@@ -20,6 +21,18 @@ router.use(protect);
 // حارس اشتراك المنصة: يمنع الكتابة عند انتهاء/تعليق الاشتراك (لا يمسّ GET).
 router.use(blockIfNotWritable);
 
+// مدرب المجموعة + سعرها الخاص (اختياريان). التحقق من ملكية المدرب والصلاحية في الـ controller.
+function coachPriceValidators() {
+  return [
+    body('coachId').optional({ nullable: true, checkFalsy: true })
+      .isMongoId().withMessage('معرّف المدرب غير صحيح'),
+    body('customPriceEnabled').optional({ nullable: true })
+      .isBoolean().withMessage('قيمة تفعيل سعر المجموعة غير صحيحة'),
+    body('customPrice').optional({ nullable: true, checkFalsy: true })
+      .isFloat({ min: 0 }).withMessage('سعر المجموعة غير صحيح'),
+  ];
+}
+
 const createValidators = [
   body('name')
     .notEmpty().withMessage('اسم المجموعة مطلوب')
@@ -28,9 +41,11 @@ const createValidators = [
     .optional({ checkFalsy: true })
     .isInt({ min: 1 }).withMessage('السعة القصوى غير صحيحة'),
   body('isActive').optional().isBoolean().withMessage('قيمة التفعيل غير صحيحة'),
+  ...coachPriceValidators(),
 ];
 
 const updateValidators = [
+  ...coachPriceValidators(),
   body('name').optional().isLength({ min: 2, max: 150 }).withMessage('الاسم يجب أن يكون بين 2 و 150 حرف'),
   body('capacity').optional({ checkFalsy: true }).isInt({ min: 1 }).withMessage('السعة القصوى غير صحيحة'),
   body('isActive').optional().isBoolean().withMessage('قيمة التفعيل غير صحيحة'),
@@ -41,6 +56,9 @@ router.get('/', getGroups);
 
 // PATCH /groups/reorder ← يجب أن يسبق /:id لتفادي التعارض
 router.patch('/reorder', restrictTo('super_admin', 'academy_admin', 'admin'), reorderGroups);
+
+// GET /groups/coach-options ← قائمة الموظفين لاختيار المدرب (قبل /:id)
+router.get('/coach-options', restrictTo('super_admin', 'academy_admin', 'admin'), getCoachOptions);
 
 // GET /groups/academy/:academyId
 router.get('/academy/:academyId', getGroupsByAcademy);

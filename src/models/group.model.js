@@ -28,6 +28,23 @@ const groupSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    // مدرب المجموعة (اختياري) — موظف من نفس الأكاديمية.
+    coachId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Staff',
+      default: null,
+    },
+    // سعر اشتراك خاص بالمجموعة (اختياري): يملأ مبلغ الاشتراك تلقائياً عند
+    // تسجيل/تجديد اشتراك لاعب في المجموعة، ويبقى قابلاً للتعديل.
+    customPriceEnabled: {
+      type: Boolean,
+      default: false,
+    },
+    customPrice: {
+      type: Number,
+      min: [0, 'سعر المجموعة لا يمكن أن يكون سالباً'],
+      default: null,
+    },
   },
   {
     timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
@@ -36,6 +53,17 @@ const groupSchema = new mongoose.Schema(
       transform: function (doc, ret) {
         ret._id = ret._id.toString();
         ret.academyId = ret.academyId?.toString();
+        // المدرب مُعبَّأ (populate) ⇒ coachId نص + coachName؛ وإلا نص أو null.
+        const coach = ret.coachId;
+        if (coach && typeof coach === 'object' && coach.fullName !== undefined) {
+          ret.coachName = coach.fullName;
+          ret.coachId = String(coach._id);
+        } else {
+          ret.coachId = coach ? String(coach) : null;
+          ret.coachName = ret.coachName ?? null;
+        }
+        ret.customPriceEnabled = ret.customPriceEnabled === true;
+        ret.customPrice = ret.customPrice ?? null;
         delete ret.__v;
         return ret;
       },

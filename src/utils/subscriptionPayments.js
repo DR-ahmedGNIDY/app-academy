@@ -198,6 +198,12 @@ function buildReceipt({ subscription, payment, academy, player }) {
       _id: String(subscription._id),
       type: subscription.type,
       amount,
+      // الخصم (إضافي): السعر قبل الخصم + قيمته. القديم/بلا خصم ⇒ 0 والسعر = amount.
+      discountAmount: round2(subscription.discount?.amount ?? 0),
+      baseAmount: subscription.baseAmount === undefined || subscription.baseAmount === null
+        ? amount
+        : round2(subscription.baseAmount),
+      discountReason: subscription.discount?.reason || '',
       startDate: subscription.startDate,
       endDate: subscription.endDate,
       paidToDate,

@@ -59,6 +59,9 @@ const getPlayerDashboard = async (req, res, next) => {
         startDate: latestSub.startDate,
         endDate: latestSub.endDate,
         amount: latestSub.amount,
+        // الخصم (إضافي): يظهر للاعب في البوابة. القديم/بلا خصم ⇒ 0.
+        discountAmount: latestSub.discount?.amount ?? 0,
+        baseAmount: latestSub.baseAmount ?? latestSub.amount,
         ...paymentState(latestSub),
         // التجميد: frozen | scheduled | null + currentFreeze { startDate, endDate, days }.
         ...freezeState(latestSub),

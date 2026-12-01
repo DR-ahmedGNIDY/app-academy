@@ -18,6 +18,8 @@ const {
   buildReceipt,
 } = require('../utils/subscriptionPayments');
 const Counter = require('../models/counter.model');
+const Group = require('../models/group.model');
+const { resolveDiscount, suggestAmount } = require('../utils/subscriptionDiscount');
 const Academy = require('../models/academy.model');
 const { cloudinary } = require('../config/cloudinary');
 const {
@@ -127,6 +129,13 @@ const createSubscription = async (req, res, next) => {
   const initial = resolveInitialPaid(amount, req.body.paidAmount);
   if (initial.error) return next(new AppError(initial.error, 400));
   const paymentMethod = PAYMENT_METHODS.includes(req.body.paymentMethod) ? req.body.paymentMethod : 'cash';
+  // الخصم (اختياري): amount = المطلوب بعده. غير مُرسل ⇒ بلا خصم (التطبيقات القديمة).
+  const discountPlan = resolveDiscount(amount, req.body.discountAmount, req.body.discountReason);
+  if (discountPlan.error) return next(new AppError(discountPlan.error, 400));
+  if (discountPlan.discount && req.user.role === 'admin' &&
+      !(req.user.permissions || []).includes('give_discounts')) {
+    return next(new AppError('ليس لديك صلاحية إعطاء خصم على الاشتراك', 403));
+  }
   // عدد الحصص: القيمة المرسلة (null/فارغ = بلا حدّ)، وإن لم تُرسل فالافتراضي المحفوظ على اللاعب.
   const rawLimit = req.body.sessionsLimit;
 
@@ -163,6 +172,12 @@ const createSubscription = async (req, res, next) => {
     startDate,
     endDate,
     notes,
+    ...(discountPlan.discount
+      ? {
+        baseAmount: discountPlan.baseAmount,
+        discount: { ...discountPlan.discount, byName: req.user?.name ?? '' },
+      }
+      : {}),
     paidAmount: initial.paid,
     payments: initial.paid > 0
       ? [{
@@ -304,6 +319,37 @@ const getSubscriptionsByPlayer = async (req, res, next) => {
   return sendSuccess(res, {
     data: subscriptions,
     message: 'تم جلب اشتراكات اللاعب بنجاح',
+  });
+};
+
+// ─── GET /player/:playerId/defaults ──────────────────────────────────────────
+/**
+ * السعر المقترح لشاشة إضافة/تجديد اشتراك: سعر مجموعة اللاعب الخاص (لو مُفعّل)،
+ * وإلا آخر سعر أصلي دفعه اللاعب. طلب واحد خفيف (لاعب + مجموعة + آخر اشتراك).
+ */
+const getSubscriptionDefaults = async (req, res, next) => {
+  const { playerId } = req.params;
+  const player = await Player.findById(playerId).select('academyId groupId sessionsLimit');
+  if (!player) return next(new AppError('اللاعب غير موجود', 404));
+  if (!canAccessSubscription(req, player)) {
+    return next(new AppError('ليس لديك صلاحية للوصول إلى اشتراكات هذا اللاعب', 403));
+  }
+
+  const [group, lastSubscription] = await Promise.all([
+    player.groupId
+      ? Group.findOne({ _id: player.groupId, academyId: player.academyId })
+        .select('name customPriceEnabled customPrice').lean()
+      : null,
+    Subscription.findOne({ playerId }).sort({ created_at: -1 })
+      .select('amount baseAmount').lean(),
+  ]);
+
+  return sendSuccess(res, {
+    data: {
+      ...suggestAmount({ group, lastSubscription }),
+      sessionsLimit: player.sessionsLimit || null,
+    },
+    message: 'تم جلب السعر المقترح',
   });
 };
 
@@ -781,6 +827,7 @@ module.exports = {
   deleteSubscription,
   getSubscriptionById,
   getSubscriptionsByPlayer,
+  getSubscriptionDefaults,
   getSubscriptionsByAcademy,
   getAcademyPlayerStatusMap,
   getRevenueSummary,
