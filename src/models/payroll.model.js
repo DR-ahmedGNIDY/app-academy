@@ -55,9 +55,31 @@ const payrollSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+    // صافي الراتب = المبلغ اللي هيتسلّم فعلاً (بعد خصم الغياب وخصم السلف).
     netSalary: {
       type: Number,
       required: true,
+    },
+    // السلف: الصافي قبل خصمها + تفاصيل الخصم. غيابها (رواتب قديمة) = لا سلف.
+    netBeforeAdvances: {
+      type: Number,
+      default: undefined,
+    },
+    advanceDeductions: {
+      type: [
+        new mongoose.Schema(
+          {
+            advanceId: { type: mongoose.Schema.Types.ObjectId, ref: 'SalaryAdvance', required: true },
+            amount: { type: Number, required: true, min: 0 },
+          },
+          { _id: false }
+        ),
+      ],
+      default: undefined,
+    },
+    advanceDeductionTotal: {
+      type: Number,
+      default: 0,
     },
     status: {
       type: String,
@@ -85,6 +107,11 @@ const payrollSchema = new mongoose.Schema(
           ret.staffId = ret.staffId.toString();
         }
         ret.academyId = ret.academyId?.toString();
+        ret.advanceDeductionTotal = ret.advanceDeductionTotal ?? 0;
+        ret.netBeforeAdvances = ret.netBeforeAdvances ?? ret.netSalary;
+        ret.advanceDeductions = (ret.advanceDeductions || []).map((d) => ({
+          advanceId: String(d.advanceId), amount: d.amount,
+        }));
         delete ret.__v;
         return ret;
       },
@@ -94,6 +121,7 @@ const payrollSchema = new mongoose.Schema(
 
 payrollSchema.index({ staffId: 1, month: 1 }, { unique: true });
 payrollSchema.index({ academyId: 1, month: 1 });
+payrollSchema.index({ 'advanceDeductions.advanceId': 1 }, { sparse: true });
 
 const Payroll = mongoose.model('Payroll', payrollSchema);
 module.exports = Payroll;

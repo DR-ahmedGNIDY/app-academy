@@ -5,6 +5,9 @@ const {
   getPayrollList,
   getPayrollReport,
   markPaid,
+  getAdvances,
+  createAdvance,
+  deleteAdvance,
 } = require('../controllers/payroll.controller');
 const { protect, restrictTo } = require('../middleware/auth.middleware');
 const { blockIfNotWritable } = require('../middleware/subscriptionGuard');
@@ -26,8 +29,21 @@ const reportValidators = [
   query('month').notEmpty().withMessage('الشهر مطلوب').matches(/^\d{4}-\d{2}$/).withMessage('صيغة الشهر غير صحيحة'),
 ];
 
+// سلف الموظفين/المدربين — تُخصم من الراتب مرة واحدة أو على أقساط.
+const advanceValidators = [
+  body('staffId').notEmpty().withMessage('اختر الموظف').isMongoId().withMessage('معرّف الموظف غير صحيح'),
+  body('amount').notEmpty().withMessage('مبلغ السلفة مطلوب').isFloat({ gt: 0 }).withMessage('مبلغ السلفة غير صحيح'),
+  body('date').notEmpty().withMessage('تاريخ السلفة مطلوب').matches(/^\d{4}-\d{2}-\d{2}$/).withMessage('تاريخ السلفة غير صحيح'),
+  body('installments').optional({ nullable: true }).isInt({ min: 1, max: 12 }).withMessage('عدد الأقساط من 1 إلى 12'),
+  body('startMonth').optional({ nullable: true, checkFalsy: true }).matches(/^\d{4}-\d{2}$/).withMessage('شهر بداية الخصم غير صحيح'),
+  body('note').optional({ nullable: true }).isLength({ max: 200 }).withMessage('الملاحظة طويلة جداً'),
+];
+
 router.post('/generate', generateValidators, validate, generatePayroll);
 router.get('/report', reportValidators, validate, getPayrollReport);
+router.get('/advances', getAdvances);
+router.post('/advances', advanceValidators, validate, createAdvance);
+router.delete('/advances/:id', deleteAdvance);
 router.get('/', getPayrollList);
 router.patch('/:id/mark-paid', markPaid);
 

@@ -91,10 +91,11 @@ function changePct(current, previous) {
  * يجمع البنود في ملخص الأرباح والخسائر.
  * expensesByCategory: { rent: 100, ... }
  */
-function summarize({ subscriptions = 0, matches = 0, store = 0, expensesByCategory = {}, payrollPaid = 0 }) {
+function summarize({ subscriptions = 0, matches = 0, store = 0, expensesByCategory = {}, payrollPaid = 0, advancesGiven = 0 }) {
   const revenueTotal = round2(subscriptions + matches + store);
   const expensesTotal = round2(Object.values(expensesByCategory).reduce((s, v) => s + (Number(v) || 0), 0));
-  const costsTotal = round2(expensesTotal + payrollPaid);
+  // سلف الموظفين تُحتسب يوم صرفها (نقدي)؛ الراتب المدفوع بعدها صافٍ منها فلا تكرار.
+  const costsTotal = round2(expensesTotal + payrollPaid + advancesGiven);
   const netProfit = round2(revenueTotal - costsTotal);
   return {
     revenue: {
@@ -109,7 +110,7 @@ function summarize({ subscriptions = 0, matches = 0, store = 0, expensesByCatego
       ),
       total: expensesTotal,
     },
-    payroll: { paid: round2(payrollPaid) },
+    payroll: { paid: round2(payrollPaid), advances: round2(advancesGiven) },
     costsTotal,
     netProfit,
     margin: revenueTotal > 0 ? round2((netProfit / revenueTotal) * 100) : null,

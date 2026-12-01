@@ -4,6 +4,7 @@ const Match = require('../models/match.model');
 const StoreOrder = require('../models/storeOrder.model');
 const Expense = require('../models/expense.model');
 const Payroll = require('../models/payroll.model');
+const SalaryAdvance = require('../models/salaryAdvance.model');
 const AppError = require('../utils/AppError');
 const { sendSuccess } = require('../utils/apiResponse');
 const { matchRevenueTotal } = require('../utils/matchRevenue');
@@ -36,7 +37,7 @@ async function periodFigures(academyId, range, { detailed = false } = {}) {
   const acad = { academyId };
   const between = { $gte: range.from, $lte: range.to };
 
-  const [subsByMethod, matches, storeRows, expenseRows, payrollPaidRows, payrollPendingRows] =
+  const [subsByMethod, matches, storeRows, expenseRows, payrollPaidRows, payrollPendingRows, advanceRows] =
     await Promise.all([
       Subscription.aggregate([
         { $match: acad },
@@ -69,6 +70,11 @@ async function periodFigures(academyId, range, { detailed = false } = {}) {
           { $group: { _id: null, total: { $sum: '$netSalary' } } },
         ])
         : Promise.resolve([]),
+      // سلف الموظفين المصروفة في الفترة (بتاريخ الصرف 'YYYY-MM-DD').
+      SalaryAdvance.aggregate([
+        { $match: { ...acad, date: { $gte: range.fromStr, $lte: range.toStr } } },
+        { $group: { _id: null, total: { $sum: '$amount' } } },
+      ]),
     ]);
 
   const expensesByCategory = {};
@@ -80,6 +86,7 @@ async function periodFigures(academyId, range, { detailed = false } = {}) {
     store: sumRows(storeRows),
     expensesByCategory,
     payrollPaid: sumRows(payrollPaidRows),
+    advancesGiven: sumRows(advanceRows),
   });
 
   if (!detailed) return summary;
@@ -105,7 +112,7 @@ async function monthlySeries(academyId, range) {
   const between = { $gte: start, $lte: range.to };
   const acad = { academyId };
 
-  const [subs, matches, store, expenses, payroll] = await Promise.all([
+  const [subs, matches, store, expenses, payroll, advances] = await Promise.all([
     Subscription.aggregate([
       { $match: acad },
       ...unwindPaymentsStages(),
@@ -130,11 +137,15 @@ async function monthlySeries(academyId, range) {
       { $match: { ...acad, status: 'paid', paidAt: between } },
       { $group: { _id: monthOf('$paidAt'), total: { $sum: '$netSalary' } } },
     ]),
+    SalaryAdvance.aggregate([
+      { $match: { ...acad, date: { $gte: `${keys[0]}-01`, $lte: range.toStr } } },
+      { $group: { _id: { $substrBytes: ['$date', 0, 7] }, total: { $sum: '$amount' } } },
+    ]),
   ]);
 
   return buildMonthlySeries(keys, {
     revenue: [subs, matches, store],
-    costs: [expenses, payroll],
+    costs: [expenses, payroll, advances],
   });
 }
 
