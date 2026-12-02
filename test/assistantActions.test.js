@@ -161,3 +161,58 @@ test('propose tool only saves a card, scoped to the academy', async () => {
   assert.ok(created.expiresAt > new Date());
   assert.equal(subscription.payments.length, 1);
 });
+
+// ─── الاشتراك الجديد والتجديد ───────────────────────────────────────────────
+const {
+  planSubscription, addMonths, resolveValues,
+} = require('../src/utils/assistant/actions');
+const planSub = (o = {}) => planSubscription({
+  player, subscriptions: [], group: null, today: '2026-12-02', now: new Date('2026-12-02T10:00:00Z'), ...o,
+});
+const valueOf = (p, k) => p.fields.find((f) => f.key === k).value;
+
+test('subscription card: price = said > group > last base price > empty', () => {
+  const last = { ...sub(400, 400, '2026-10-01', '2026-11-01'), baseAmount: 500, created_at: new Date('2026-10-01') };
+  const group = { name: 'أ', customPriceEnabled: true, customPrice: 450 };
+  assert.equal(valueOf(planSub({ subscriptions: [last], group, args: { price: 600 } }), 'price'), 600);
+  assert.equal(valueOf(planSub({ subscriptions: [last], group }), 'price'), 450);
+  assert.equal(valueOf(planSub({ subscriptions: [last] }), 'price'), 500);
+  const fresh = planSub();
+  assert.equal(valueOf(fresh, 'price'), null);
+  assert.equal(fresh.payload.type, 'NEW_SUBSCRIPTION');
+  assert.ok(resolveValues(fresh, {}).error);
+  assert.equal(planSub({ subscriptions: [last] }).payload.type, 'RENEWAL');
+});
+
+test('subscription card: month ends, warnings for active / debt / duplicate today', () => {
+  assert.equal(addMonths('2027-01-31', 1), '2027-02-28');
+  assert.equal(addMonths('2026-12-02', 1), '2027-01-02');
+  assert.equal(valueOf(planSub({ args: { months: 3 } }), 'endDate'), '2027-03-02');
+  const cur = { ...sub(500, 300, '2026-12-01', '2027-01-01'), created_at: new Date('2026-12-02T08:00:00Z') };
+  assert.equal(planSub({ subscriptions: [cur] }).warnings.length, 3);
+});
+
+test('subscription cross rules: discount, paid, dates; empty paid = full', () => {
+  const p = planSub({ args: { price: 500, discount: 50 } });
+  assert.equal(resolveValues(p, {}).values.paid, null);
+  assert.equal(resolveValues(p, { paid: 0 }).values.paid, 0);
+  assert.ok(resolveValues(p, { discount: 501 }).error);
+  assert.ok(resolveValues(p, { paid: 451 }).error);
+  assert.ok(resolveValues(p, { endDate: '2026-12-02' }).error);
+  assert.ok(resolveValues(p, { endDate: '2027-02-30' }).error);
+});
+
+test('confirming a subscription uses the real controller (discount + partial payment)', async () => {
+  Object.assign(card, planSub({ args: { price: 500, discount: 50, discountReason: 'إخوة' } }));
+  Player.findById = async () => ({ ...player, academyId });
+  Subscription.countDocuments = async () => 0;
+  const realCreate = Subscription.create;
+  let doc;
+  Subscription.create = async (d) => { doc = new Subscription(d); await doc.validate(); return doc; };
+  const r = await call(confirmAction, { values: { paid: 200 } });
+  Subscription.create = realCreate;
+  assert.equal(r.body.data.action.status, 'confirmed', r.body.message);
+  assert.deepEqual([doc.amount, doc.baseAmount, doc.discount.amount, doc.discount.reason, doc.paidAmount], [450, 500, 50, 'إخوة', 200]);
+  assert.equal(r.body.data.action.result.paymentId, String(doc.payments[0]._id));
+  assert.equal(activities[0].actionType, 'ADD_SUBSCRIPTION');
+});

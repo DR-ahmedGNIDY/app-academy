@@ -6,7 +6,7 @@ const aiPendingActionSchema = new mongoose.Schema(
   {
     academyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Academy', required: true },
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-    type: { type: String, enum: ['payment', 'attendance'], required: true },
+    type: { type: String, enum: ['payment', 'attendance', 'subscription'], required: true },
     title: { type: String, required: true },
     // بيانات التنفيذ (يحسبها السيرفر — لا تُقبل من الواجهة إلا عبر fields).
     payload: { type: mongoose.Schema.Types.Mixed, required: true },
