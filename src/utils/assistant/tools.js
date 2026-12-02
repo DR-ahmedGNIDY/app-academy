@@ -330,7 +330,7 @@ async function matches({ scope = 'upcoming' }, ctx) {
     .select('name date time location sport playerIds opponent ourScore theirScore statsRecordedAt hasFee feeAmount')
     .lean();
   const row = (m) => ({
-    name: m.name, date: m.date, time: m.time, location: m.location, sport: m.sport || null,
+    matchId: String(m._id), name: m.name, date: m.date, time: m.time, location: m.location, sport: m.sport || null,
     players: (m.playerIds || []).length, opponent: m.opponent || null,
     score: m.ourScore != null && m.theirScore != null ? `${m.ourScore}-${m.theirScore}` : null,
     statsRecorded: Boolean(m.statsRecordedAt), fee: m.hasFee ? m.feeAmount : null,

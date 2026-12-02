@@ -9,14 +9,18 @@ const Player = require('../../models/player.model');
 const Subscription = require('../../models/subscription.model');
 const Attendance = require('../../models/attendance.model');
 const Group = require('../../models/group.model');
+const Match = require('../../models/match.model');
 const AiPendingAction = require('../../models/aiPendingAction.model');
 const { paymentState, round2, PAYMENT_METHODS, EPSILON } = require('../subscriptionPayments');
+const { planFreeze, FREEZE_REASONS, MAX_FREEZE_DAYS } = require('../subscriptionFreeze');
 const { suggestAmount } = require('../subscriptionDiscount');
 const { subscriptionStateOf } = require('../attendanceRoster');
-const { addPayment, createSubscription } = require('../../controllers/subscription.controller');
+const { createMatch, addPlayers } = require('../../controllers/match.controller');
+const { addPayment, createSubscription, freezeSubscription } = require('../../controllers/subscription.controller');
 const { recordAttendance } = require('../../controllers/attendance.controller');
-const { callController, cairoDateStr } = require('./tools');
+const { callController, cairoDateStr, normalizeArabic } = require('./tools');
 
+const MAX_MATCH_PLAYERS = 100;
 const ACTION_TTL_MS = 10 * 60 * 1000;
 const MAX_ACTIONS_PER_MESSAGE = 5;
 
@@ -168,6 +172,94 @@ function planSubscription({ player, subscriptions, group, today, args = {}, curr
   };
 }
 
+const REASON_LABEL = { injury: 'إصابة', travel: 'سفر', exams: 'امتحانات', illness: 'مرض', other: 'أخرى' };
+
+/** كارت تجميد: على الاشتراك الساري، بنفس قواعد planFreeze. */
+function planFreezeCard({ player, latestSub, today, args = {}, now = new Date() }) {
+  if (!latestSub) return { error: `${player.fullName} ليس له اشتراك لتجميده` };
+  const startDate = isDate(args.startDate) ? args.startDate : today;
+  const reason = FREEZE_REASONS.includes(args.reason) ? args.reason : 'other';
+  const check = planFreeze(latestSub, { days: args.days, startDate, reason }, now);
+  if (check.error) return { error: check.error };
+  return {
+    type: 'freeze',
+    title: 'تجميد اشتراك',
+    payload: { playerId: String(player._id), subscriptionId: String(latestSub._id) },
+    lines: [
+      { label: 'اللاعب', value: `${player.fullName} (${player.playerCode})` },
+      { label: 'نهاية الاشتراك الحالية', value: day(latestSub.endDate) },
+    ],
+    fields: [
+      { key: 'days', label: 'عدد الأيام', kind: 'number', integer: true, value: args.days, min: 1, max: MAX_FREEZE_DAYS },
+      { key: 'startDate', label: 'بداية التجميد', kind: 'date', value: startDate },
+      {
+        key: 'reason', label: 'السبب', kind: 'select', value: reason,
+        options: FREEZE_REASONS.map((r) => ({ value: r, label: REASON_LABEL[r] || r })),
+      },
+    ],
+    warnings: ['نهاية الاشتراك هتتمد بنفس عدد أيام التجميد'],
+  };
+}
+
+const isTime = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v));
+const yesNo = (key, label, value) => ({
+  key, label, kind: 'select', value: value === true ? 'yes' : 'no',
+  options: [{ value: 'no', label: 'لا' }, { value: 'yes', label: 'أيوه' }],
+});
+
+/** كارت مباراة جديدة — نفس خانات شاشة المباريات. الناقص يفضل فارغاً للمدير. */
+function planMatch({ args = {}, today, sports = [], currency = 'جنيه' }) {
+  const text = (key, label, value, max) => ({
+    key, label, kind: 'text', value: String(value || '').trim().slice(0, max) || null, min: 2, max,
+  });
+  const date = isDate(args.date) ? args.date : null;
+  const sport = sports.includes(args.sport) ? args.sport : (sports.length === 1 ? sports[0] : null);
+  return {
+    type: 'match',
+    title: 'إضافة مباراة',
+    payload: { notes: String(args.notes || '').trim().slice(0, 500) },
+    lines: args.notes ? [{ label: 'ملاحظات', value: String(args.notes).trim().slice(0, 500) }] : [],
+    fields: [
+      text('name', 'اسم المباراة', args.name, 150),
+      text('location', 'المكان', args.location, 200),
+      { key: 'date', label: 'التاريخ', kind: 'date', value: date },
+      { key: 'time', label: 'الساعة', kind: 'time', value: isTime(args.time) ? args.time : null },
+      ...(sports.length
+        ? [{ key: 'sport', label: 'الرياضة', kind: 'select', value: sport, options: sports.map((x) => ({ value: x, label: x })) }]
+        : []),
+      {
+        key: 'fee', label: `اشتراك المباراة على اللاعب (${currency}) (فاضي = مجاناً)`, kind: 'number',
+        value: args.fee > 0 ? round2(args.fee) : null, min: 0, max: 1000000, optional: true,
+      },
+      yesNo('addToRevenue', 'تُضاف للإيرادات؟', args.addToRevenue),
+      yesNo('countsAsSession', 'تتحسب من حصص الاشتراك؟', args.countsAsSession),
+    ],
+    warnings: date && date < today ? ['التاريخ ده فات — راجعه'] : [],
+  };
+}
+
+/** كارت إضافة لاعبين لمباراة. players: لاعبو الأكاديمية المطلوبون (تحقّق السيرفر منهم). */
+function planMatchPlayers({ match, players, today }) {
+  const already = new Set((match.playerIds || []).map(String));
+  const fresh = players.filter((p) => !already.has(String(p._id)));
+  if (!fresh.length) return { error: 'كل اللاعبين دول مضافين للمباراة بالفعل' };
+  if (fresh.length > MAX_MATCH_PLAYERS) return { error: `أقصى عدد ${MAX_MATCH_PLAYERS} لاعب في المرة` };
+  const warnings = ['كل لاعب هيوصله إشعار بالمباراة'];
+  if (fresh.length < players.length) warnings.unshift(`${players.length - fresh.length} مضافين من قبل ومش هيتكرروا`);
+  if (match.date < today) warnings.unshift('المباراة دي تاريخها فات');
+  return {
+    type: 'match_players',
+    title: 'إضافة لاعبين لمباراة',
+    payload: { matchId: String(match._id), playerIds: fresh.map((p) => String(p._id)) },
+    lines: [
+      { label: 'المباراة', value: `${match.name} — ${match.date} ${match.time}` },
+      { label: `اللاعبين (${fresh.length})`, value: fresh.map((p) => p.fullName).join('، ') },
+    ],
+    fields: [],
+    warnings,
+  };
+}
+
 /** قواعد تربط أكثر من خانة — تُفحص قبل حجز الكارت حتى يقدر المدير يصحّح. */
 function crossCheck(type, v) {
   if (type !== 'subscription') return null;
@@ -204,7 +296,15 @@ function applyOverrides(fields, overrides) {
       if (!Number.isFinite(Number(raw)) || n < f.min || n - f.max > EPSILON) {
         return { error: `${f.label}: القيمة يجب أن تكون بين ${f.min} و ${f.max}` };
       }
+      if (f.integer && !Number.isInteger(Number(raw))) return { error: `${f.label}: اكتب رقم صحيح` };
       values[f.key] = n;
+    } else if (f.kind === 'text') {
+      const t = String(raw).trim();
+      if (t.length < f.min || t.length > f.max) return { error: `${f.label}: من ${f.min} إلى ${f.max} حرف` };
+      values[f.key] = t;
+    } else if (f.kind === 'time') {
+      if (!isTime(raw)) return { error: `${f.label}: وقت غير صحيح` };
+      values[f.key] = raw;
     } else if (f.kind === 'date') {
       if (!isDate(raw)) return { error: `${f.label}: تاريخ غير صحيح` };
       values[f.key] = raw;
@@ -261,9 +361,65 @@ const ACTION_TOOL_DEFINITIONS = [
     startDate: { type: 'string', description: 'YYYY-MM-DD, default today' },
     endDate: { type: 'string', description: 'YYYY-MM-DD, only if said or the duration is not whole months' },
   }, ['playerId']),
+  fn('propose_freeze', 'Prepare a confirmation card to freeze the current subscription of ONE player. Does NOT execute: the manager must press confirm on the card.', {
+    playerId: PLAYER_ID,
+    days: { type: 'integer', description: 'freeze length in days 1-365; ask if the manager did not say it' },
+    startDate: { type: 'string', description: 'YYYY-MM-DD, default today, not in the past' },
+    reason: { type: 'string', enum: FREEZE_REASONS },
+  }, ['playerId', 'days']),
+  fn('propose_match', 'Prepare a confirmation card for a NEW match. Pass only what the manager said; missing fields are filled on the card. Does NOT execute: the manager must press confirm on the card.', {
+    name: { type: 'string', description: 'e.g. "ودية ضد نادي X"' },
+    location: { type: 'string' },
+    date: { type: 'string', description: 'YYYY-MM-DD' },
+    time: { type: 'string', description: 'HH:MM 24h' },
+    sport: { type: 'string' },
+    fee: { type: 'number', description: 'fee per player, only if said' },
+    addToRevenue: { type: 'boolean' },
+    countsAsSession: { type: 'boolean' },
+    notes: { type: 'string' },
+  }, []),
+  fn('propose_match_players', 'Prepare a confirmation card to add players to an EXISTING match, by playerIds and/or a whole group by name. Does NOT execute: the manager must press confirm on the card.', {
+    matchId: { type: 'string', description: 'matchId from the matches tool' },
+    playerIds: { type: 'array', items: { type: 'string' }, description: 'playerId values from search_players' },
+    groupName: { type: 'string', description: 'group name as the manager said it' },
+  }, ['matchId']),
 ];
 
+async function buildMatchPlayersPlan(args, ctx) {
+  if (!mongoose.Types.ObjectId.isValid(args.matchId)) return { error: 'معرّف مباراة غير صحيح — استخدم أداة matches أولاً' };
+  const match = await Match.findOne({ _id: args.matchId, academyId: ctx.academyId }).select('name date time playerIds').lean();
+  if (!match) return { error: 'المباراة غير موجودة في هذه الأكاديمية' };
+
+  const ids = Array.isArray(args.playerIds) ? [...new Set(args.playerIds.map(String))] : [];
+  if (ids.some((id) => !mongoose.Types.ObjectId.isValid(id))) return { error: 'معرّف لاعب غير صحيح — استخدم search_players أولاً' };
+  const or = ids.length ? [{ _id: { $in: ids } }] : [];
+  if (args.groupName) {
+    const q = normalizeArabic(args.groupName);
+    const groups = await Group.find({ academyId: ctx.academyId }).select('name').lean();
+    const exact = groups.filter((g) => normalizeArabic(g.name) === q);
+    const hits = exact.length ? exact : groups.filter((g) => q && normalizeArabic(g.name).includes(q));
+    if (hits.length !== 1) {
+      return {
+        error: hits.length ? 'أكثر من مجموعة بنفس الاسم — اسأل المدير' : 'لا توجد مجموعة بهذا الاسم',
+        groups: (hits.length ? hits : groups).slice(0, 20).map((g) => g.name),
+      };
+    }
+    or.push({ groupId: hits[0]._id });
+  }
+  if (!or.length) return { error: 'حدد اللاعبين أو المجموعة' };
+  const players = await Player.find({ academyId: ctx.academyId, isActive: true, $or: or })
+    .select('fullName').sort({ fullName: 1 }).lean();
+  const got = new Set(players.map((p) => String(p._id)));
+  if (ids.some((id) => !got.has(id))) return { error: 'لاعب من المطلوبين غير موجود في هذه الأكاديمية' };
+  if (!players.length) return { error: 'المجموعة ليس بها لاعبون' };
+  return planMatchPlayers({ match, players, today: cairoDateStr() });
+}
+
 async function buildPlan(name, args, ctx) {
+  if (name === 'propose_match') {
+    return planMatch({ args, today: cairoDateStr(), sports: ctx.sports || [], currency: ctx.currency });
+  }
+  if (name === 'propose_match_players') return buildMatchPlayersPlan(args, ctx);
   if (!mongoose.Types.ObjectId.isValid(args.playerId)) {
     return { error: 'معرّف لاعب غير صحيح — استخدم search_players أولاً' };
   }
@@ -286,6 +442,10 @@ async function buildPlan(name, args, ctx) {
     ]);
     return planSubscription({ player, subscriptions, group, today: cairoDateStr(), args, currency: ctx.currency });
   }
+  if (name === 'propose_freeze') {
+    const latestSub = await Subscription.findOne({ playerId: player._id, academyId: ctx.academyId }).sort({ endDate: -1 }).lean();
+    return planFreezeCard({ player, latestSub, today: cairoDateStr(), args });
+  }
   const date = cairoDateStr();
   const [latestSub, existing] = await Promise.all([
     Subscription.findOne({ playerId: player._id }).sort({ endDate: -1 }).lean(),
@@ -303,7 +463,7 @@ async function runActionTool(name, rawArgs, ctx) {
       return JSON.stringify({ error: `أقصى عدد ${MAX_ACTIONS_PER_MESSAGE} كروت في الرسالة الواحدة` });
     }
     const plan = await buildPlan(name, rawArgs ? JSON.parse(rawArgs) : {}, ctx);
-    if (plan.error) return JSON.stringify({ error: plan.error });
+    if (plan.error) return JSON.stringify(plan);
     const action = await AiPendingAction.create({
       ...plan,
       academyId: ctx.academyId,
@@ -326,6 +486,37 @@ async function runActionTool(name, rawArgs, ctx) {
 class ActionRejected extends Error {}
 
 const EXECUTORS = {
+  async freeze(payload, v, ctx) {
+    const body = await callController(freezeSubscription, ctx, {
+      params: { id: payload.subscriptionId },
+      body: { days: v.days, startDate: v.startDate, reason: v.reason },
+    });
+    return {
+      message: `تم التجميد، والاشتراك بقى لحد ${day(body.data.endDate)}`,
+      result: { playerId: payload.playerId, subscriptionId: payload.subscriptionId },
+    };
+  },
+  async match(payload, v, ctx) {
+    const body = await callController(createMatch, ctx, {
+      body: {
+        name: v.name,
+        location: v.location,
+        date: v.date,
+        time: v.time,
+        sport: v.sport,
+        notes: payload.notes,
+        hasFee: v.fee > 0,
+        feeAmount: v.fee,
+        addToRevenue: v.addToRevenue === 'yes',
+        countsAsSession: v.countsAsSession === 'yes',
+      },
+    });
+    return { message: 'تمت إضافة المباراة', result: { matchId: String(body.data._id) } };
+  },
+  async match_players(payload, v, ctx) {
+    await callController(addPlayers, ctx, { params: { id: payload.matchId }, body: { playerIds: payload.playerIds } });
+    return { message: `تمت إضافة ${payload.playerIds.length} لاعب`, result: { matchId: payload.matchId } };
+  },
   async subscription(payload, v, ctx) {
     const amount = round2(v.price - v.discount);
     const body = await callController(createSubscription, ctx, {
@@ -391,6 +582,9 @@ module.exports = {
   planPayment,
   planAttendance,
   planSubscription,
+  planFreezeCard,
+  planMatch,
+  planMatchPlayers,
   addMonths,
   resolveValues,
   applyOverrides,

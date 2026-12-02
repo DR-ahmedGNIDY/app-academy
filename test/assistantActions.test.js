@@ -216,3 +216,72 @@ test('confirming a subscription uses the real controller (discount + partial pay
   assert.equal(r.body.data.action.result.paymentId, String(doc.payments[0]._id));
   assert.equal(activities[0].actionType, 'ADD_SUBSCRIPTION');
 });
+
+// ─── التجميد والمباريات ─────────────────────────────────────────────────────
+const { planFreezeCard, planMatch, planMatchPlayers } = require('../src/utils/assistant/actions');
+const Match = require('../src/models/match.model');
+const Group = require('../src/models/group.model');
+
+const future = (n) => new Date(Date.now() + n * 864e5);
+const iso = (d) => d.toISOString().slice(0, 10);
+
+test('freeze card: needs an active subscription, whole days, not twice', () => {
+  const active1 = { _id: oid(), startDate: future(-5), endDate: future(25), freezes: [] };
+  const base = { player, today: iso(new Date()) };
+  const p = planFreezeCard({ ...base, latestSub: active1, args: { days: 14, reason: 'travel' } });
+  assert.equal(p.fields.find((f) => f.key === 'reason').value, 'travel');
+  assert.ok(resolveValues(p, { days: 2.5 }).error);
+  assert.ok(resolveValues(p, { days: 400 }).error);
+  assert.ok(planFreezeCard({ ...base, latestSub: null, args: { days: 5 } }).error);
+  assert.ok(planFreezeCard({ ...base, latestSub: { ...active1, endDate: future(-1) }, args: { days: 5 } }).error);
+  assert.ok(planFreezeCard({
+    ...base, args: { days: 5 }, latestSub: { ...active1, freezes: [{ startDate: future(-1), endDate: future(5), days: 6 }] },
+  }).error);
+});
+
+test('confirming a freeze uses the real controller and extends the end', async () => {
+  subscription.startDate = future(-5);
+  subscription.endDate = future(25);
+  const before = subscription.endDate.getTime();
+  Object.assign(card, planFreezeCard({ player, latestSub: subscription.toObject(), today: iso(future(1)), args: { days: 14 } }));
+  const r = await call(confirmAction, { values: { days: 7 } });
+  assert.equal(r.body.data.action.status, 'confirmed', r.body.message);
+  assert.equal(Math.round((subscription.endDate - before) / 864e5), 7);
+  assert.equal(subscription.freezes[0].days, 7);
+});
+
+test('match card: missing fields stay empty and block confirm; then real controller', async () => {
+  const p = planMatch({ args: { name: 'ودية ضد X', time: '17:00' }, today: '2026-12-02', sports: ['كرة سلة'] });
+  assert.equal(valueOf(p, 'location'), null);
+  assert.equal(valueOf(p, 'sport'), 'كرة سلة');
+  assert.ok(resolveValues(p, {}).error);
+  assert.ok(resolveValues(p, { location: 'الصالة', date: '2026-12-05', time: '25:00' }).error);
+  assert.equal(planMatch({ args: { date: '2026-12-01' }, today: '2026-12-02' }).warnings.length, 1);
+  Object.assign(card, p);
+  let doc;
+  Match.create = async (d) => { doc = new Match(d); doc.save = async () => doc.validate(); return doc; };
+  const r = await call(confirmAction, { values: { location: 'الصالة', date: '2026-12-05', fee: 50, addToRevenue: 'yes' } });
+  assert.equal(r.body.data.action.status, 'confirmed', r.body.message);
+  assert.deepEqual([doc.name, doc.location, doc.hasFee, doc.feeAmount, doc.addToRevenue, doc.countsAsSession], ['ودية ضد X', 'الصالة', true, 50, true, false]);
+  assert.equal(String(doc.academyId), String(academyId));
+});
+
+test('match players: skips existing, refuses outsiders and unclear groups', async () => {
+  const a = { _id: oid(), fullName: 'أ' }; const b = { _id: oid(), fullName: 'ب' };
+  const m = { _id: oid(), name: 'ودية', date: '2099-01-01', time: '17:00', playerIds: [a._id] };
+  assert.deepEqual(planMatchPlayers({ match: m, players: [a, b], today: '2026-12-02' }).payload.playerIds, [String(b._id)]);
+  assert.ok(planMatchPlayers({ match: m, players: [a], today: '2026-12-02' }).error);
+
+  Match.findOne = () => ({ select: () => lean(m) });
+  Group.find = () => ({ select: () => lean([{ _id: oid(), name: 'تحت 12' }, { _id: oid(), name: 'تحت 14' }]) });
+  let filter;
+  Player.find = (f) => { filter = f; return { select: () => ({ sort: () => lean([b]) }) }; };
+  AiPendingAction.create = async (d) => ({ _id: oid(), ...d });
+  const run = async (args) => JSON.parse(await runActionTool('propose_match_players', JSON.stringify({ matchId: String(m._id), ...args }), { academyId, user, actions: [] }));
+  assert.equal((await run({ groupName: 'تحت ١' })).groups.length, 2);
+  assert.ok((await run({ groupName: 'تحت' })).error);
+  assert.equal((await run({ groupName: 'تحت 12' })).status, 'card_shown_not_executed');
+  assert.equal(filter.academyId, academyId);
+  assert.ok((await run({ playerIds: [String(b._id), String(oid())] })).error);
+  assert.ok((await run({})).error);
+});
