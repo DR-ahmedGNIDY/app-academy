@@ -129,6 +129,14 @@ async function academyOverview(args, ctx) {
   };
 }
 
+/** تطابق كامل وحيد للاسم/الكود يكفي بلا سؤال (الكارت يعرض الاسم قبل التأكيد). */
+function searchNote(scores) {
+  if (scores.length <= 1) return undefined;
+  return scores[0] >= 90 && scores[1] < 90
+    ? 'الأول تطابق كامل للاسم — استخدمه مباشرة بدون سؤال'
+    : 'أكثر من لاعب — اسأل المدير أيهم يقصد إن لم يكن واضحاً';
+}
+
 async function searchPlayers({ name }, ctx) {
   const players = await Player.find({ academyId: ctx.academyId })
     .select('fullName playerCode sport isActive groupId birthDate')
@@ -147,7 +155,7 @@ async function searchPlayers({ name }, ctx) {
     age: ageOf(p.birthDate),
     active: p.isActive !== false,
   }));
-  return { matches: list, count: scored.length, note: scored.length > 1 ? 'أكثر من لاعب — اسأل المدير أيهم يقصد إن لم يكن واضحاً' : undefined };
+  return { matches: list, count: scored.length, note: searchNote(scored.map((x) => x.s)) };
 }
 
 async function playerDetails({ playerId }, ctx) {
@@ -429,6 +437,7 @@ module.exports = {
   // للاختبارات
   normalizeArabic,
   nameMatchScore,
+  searchNote,
   cairoDateStr,
   weekdayAr,
   addDays,

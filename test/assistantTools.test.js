@@ -53,3 +53,11 @@ test('runTool returns errors as data, never throws', async () => {
   assert.match(await runTool('search_players', '{bad json', {}), /invalid arguments/);
   assert.match(await runTool('player_details', '{"playerId":"x"}', { academyId: 'a' }), /معرّف لاعب غير صحيح/);
 });
+
+test('search note: a single exact match needs no question', () => {
+  const { searchNote } = require('../src/utils/assistant/tools');
+  assert.equal(searchNote([50]), undefined);
+  assert.match(searchNote([90, 70]), /بدون سؤال/);
+  assert.match(searchNote([90, 90]), /اسأل/);
+  assert.match(searchNote([70, 50]), /اسأل/);
+});
