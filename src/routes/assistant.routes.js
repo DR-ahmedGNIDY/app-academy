@@ -7,8 +7,11 @@ const {
   resetConversation,
   chat,
   reportMessage,
+  confirmAction,
+  cancelAction,
 } = require('../controllers/assistant.controller');
 const { protect, restrictTo } = require('../middleware/auth.middleware');
+const { blockIfNotWritable } = require('../middleware/subscriptionGuard');
 const validate = require('../middleware/validate');
 
 // المساعد الذكي — لمدير الأكاديمية فقط (academy_admin). التفعيل والحد اليومي
@@ -31,6 +34,9 @@ router.get('/status', getStatus);
 router.get('/conversation', getConversation);
 router.delete('/conversation', resetConversation);
 router.post('/chat', chatLimiter, chat);
+// كروت التأكيد: التنفيذ كتابة فعلية ⇒ نفس حارس اشتراك المنصة.
+router.post('/actions/:actionId/confirm', blockIfNotWritable, [param('actionId').isMongoId()], validate, confirmAction);
+router.post('/actions/:actionId/cancel', [param('actionId').isMongoId()], validate, cancelAction);
 router.post(
   '/messages/:messageId/report',
   [param('messageId').isMongoId()],

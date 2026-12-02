@@ -2,7 +2,7 @@
 //
 // قواعد أمان:
 //  - كل أداة مقيّدة بأكاديمية المستخدم (ctx.academyId) — لا تقبل academyId من الموديل.
-//  - لا توجد أي أداة تكتب أو تمسح. المرحلة 2 (تنفيذ أوامر) ستضيف كروت تأكيد.
+//  - لا توجد هنا أي أداة تكتب أو تمسح. أوامر المرحلة 2 (كروت التأكيد) في actions.js.
 //  - الأدوات المعقّدة تستدعي نفس الـ controllers التي يستخدمها التطبيق عبر
 //    استجابة وهمية، فالأرقام مطابقة لما يظهر في الشاشات.
 //  - لا نرسل أرقام هواتف أو بيانات غير لازمة لـ OpenAI.
@@ -85,9 +85,12 @@ const ageOf = (birth) => {
 const cap = (list, n = MAX_LIST) => ({ items: list.slice(0, n), total: list.length, truncated: list.length > n });
 
 /** يستدعي controller قائماً باستجابة وهمية ويرجّع جسم الرد (أو يرمي خطأ). */
-function callController(handler, ctx, { params = {}, query = {} } = {}) {
+function callController(handler, ctx, { params = {}, query = {}, body = {} } = {}) {
   return new Promise((resolve, reject) => {
-    const req = { user: ctx.user, params, query, body: {}, headers: {}, get: () => '' };
+    const req = {
+      user: ctx.user, params, query, body, headers: {}, get: () => '',
+      viaAssistant: ctx.viaAssistant === true,
+    };
     const res = {
       statusCode: 200,
       status(c) { this.statusCode = c; return this; },

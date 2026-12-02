@@ -14,7 +14,8 @@ const logActivity = (req, { actionType, entityType, entityId, entityName, academ
     // لا ننتظر النتيجة — أي خطأ يُبتلع حتى لا يؤثر على الاستجابة.
     Activity.create({
       userId: user._id,
-      userName: user.name || '',
+      // أمر أكّده المدير من كارت المساعد الذكي.
+      userName: `${user.name || ''}${req.viaAssistant ? ' (بواسطة المساعد)' : ''}`,
       academyId: acadId,
       actionType,
       entityType,

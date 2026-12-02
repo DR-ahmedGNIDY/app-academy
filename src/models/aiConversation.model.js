@@ -8,6 +8,8 @@ const messageSchema = new mongoose.Schema(
     role: { type: String, enum: ['user', 'assistant'], required: true },
     content: { type: String, required: true, maxlength: 6000 },
     at: { type: Date, default: Date.now },
+    // كروت التأكيد المعروضة مع رد المساعد.
+    actionIds: { type: [mongoose.Schema.Types.ObjectId], default: undefined },
     reported: { type: Boolean, default: false },
     reportReason: { type: String, trim: true, maxlength: 300, default: '' },
   },
