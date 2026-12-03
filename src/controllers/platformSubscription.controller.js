@@ -1,10 +1,16 @@
 const AcademySubscription = require('../models/academySubscription.model');
 const Academy = require('../models/academy.model');
 const Player = require('../models/player.model');
+const PlatformSubscriptionRecord = require('../models/platformSubscriptionRecord.model');
 const AppError = require('../utils/AppError');
-const { sendSuccess } = require('../utils/apiResponse');
+const { sendSuccess, sendPaginated } = require('../utils/apiResponse');
 const { logActivity } = require('../utils/activityLogger');
 const logger = require('../utils/logger');
+const { cairoDateStr, normalizeArabic } = require('../utils/assistant/tools');
+const {
+  asBool, isPaidPlan, currencyOf, packageSizeOf, everSubscribed, classifySubscription,
+  activationStart, parsePayment, revenueRange, buildRevenue,
+} = require('../utils/platformSubscriptions');
 
 // عدد الأشهر المسموح بها للباقات (يطابق واجهة اختيار الباقة في التطبيق).
 const ALLOWED_DURATION_MONTHS = [1, 3, 6, 12];
@@ -39,6 +45,8 @@ const buildRow = (academy, sub, playerCount) => {
     academyName: academy.name,
     isActive: academy.isActive,
     playerCount,
+    currency: currencyOf(academy.currency),
+    ...classifySubscription(s),
     subscription: s
       ? {
           _id: s._id.toString(),
@@ -47,6 +55,7 @@ const buildRow = (academy, sub, playerCount) => {
           plan: s.plan,
           maxPlayers: s.maxPlayers,
           durationMonths: s.durationMonths ?? null,
+          packageSize: packageSizeOf(s.packageSize, s.maxPlayers),
           startDate: s.startDate,
           endDate: s.endDate,
           daysRemaining: s.daysRemaining,
@@ -98,25 +107,65 @@ const ensureSubscription = async (academyId) => {
 };
 
 // POST /api/v1/platform/subscriptions/:academyId/activate
-// body: { plan: 'month'|'year', maxPlayers }
+// body: { plan: 'month'|'year', maxPlayers, durationMonths?, packageSize?, startFrom?,
+//         amount?, paid?, paidOn?, note?, requestId? }
+// يسجّل سطراً في سجل الاشتراكات؛ يدخل الإيرادات فقط إذا كان paid.
 const activateSubscription = async (req, res, next) => {
   const { academyId } = req.params;
-  const { plan, maxPlayers, durationMonths, playerPortalEnabled } = req.body;
+  const { plan, durationMonths, playerPortalEnabled, startFrom, requestId } = req.body;
+  const maxPlayers = Number(req.body.maxPlayers);
 
-  const academy = await Academy.findById(academyId).select('name');
+  const academy = await Academy.findById(academyId).select('name currency');
   if (!academy) return next(new AppError('الأكاديمية غير موجودة', 404));
+
+  const payment = parsePayment(req.body);
+  if (payment.error) return next(new AppError(payment.error, 400));
 
   const sub = await ensureSubscription(academyId);
 
   const now = new Date();
   const months = normalizeDurationMonths(durationMonths);
-  const endDate = computeEndDate(now, plan, months);
+  const startDate = activationStart(sub, startFrom, now);
+  const endDate = computeEndDate(startDate, plan, months);
+  const packageSize = packageSizeOf(req.body.packageSize, maxPlayers);
+  const portal = playerPortalEnabled !== undefined ? asBool(playerPortalEnabled) : sub.playerPortalEnabled === true;
+
+  // السطر أولاً: الفهرس الفريد على requestId يمنع تفعيلين من ضغطة مكررة.
+  let record;
+  try {
+    record = await PlatformSubscriptionRecord.create({
+      academyId,
+      academyName: academy.name,
+      kind: everSubscribed(sub) ? 'renewal' : 'new',
+      packageSize,
+      maxPlayers,
+      durationMonths: months ?? (plan === 'year' ? 12 : 1),
+      startDate,
+      endDate,
+      portalIncluded: portal,
+      currency: currencyOf(academy.currency),
+      ...payment,
+      date: cairoDateStr(now),
+      note: req.body.note || '',
+      historyAt: now,
+      ...(requestId ? { requestId } : {}),
+      createdBy: req.user._id,
+      createdByName: req.user.name || '',
+    });
+  } catch (err) {
+    if (err.code !== 11000) throw err;
+    return sendSuccess(res, {
+      data: buildRow(academy, sub, undefined).subscription,
+      message: 'الاشتراك مسجّل بالفعل',
+    });
+  }
 
   sub.status = 'active';
   sub.plan = plan;
   sub.maxPlayers = maxPlayers;
+  sub.packageSize = packageSize;
   if (months != null) sub.durationMonths = months;
-  sub.startDate = now;
+  sub.startDate = startDate;
   sub.endDate = endDate;
   // خيار "Enable Player Portal" داخل نافذة التفعيل — اختياري وغير كاسر:
   // إن لم يُرسَل تبقى القيمة الحالية كما هي.
@@ -127,14 +176,20 @@ const activateSubscription = async (req, res, next) => {
     action: 'ACTIVATED',
     plan,
     maxPlayers,
-    startDate: now,
+    startDate,
     endDate,
     changedBy: req.user._id,
     changedByName: req.user.name || '',
     note: 'تفعيل اشتراك من الإدارة',
     changedAt: now,
   });
-  await sub.save();
+  try {
+    await sub.save();
+  } catch (err) {
+    // لا نترك إيراداً لاشتراك لم يُفعَّل.
+    await PlatformSubscriptionRecord.deleteOne({ _id: record._id }).catch(() => {});
+    throw err;
+  }
 
   logger.info(`Subscription activated for academy ${academyId}: ${plan}, max ${maxPlayers}`);
   logActivity(req, {
@@ -151,19 +206,63 @@ const activateSubscription = async (req, res, next) => {
   });
 };
 
+// التعديل يُحدّث سطر الفترة نفسها (العدد/المدة/التواريخ) دون المبلغ أو الدفع.
+// وإن حوّل أكاديمية لم تشترك قط إلى باقة يُنشأ لها سطر غير مدفوع.
+const syncRecordAfterEdit = async ({ req, academy, sub, wasSubscribed, oldEndDate, now }) => {
+  if (!isPaidPlan(sub.plan)) return;
+  const period = {
+    packageSize: sub.packageSize,
+    maxPlayers: sub.maxPlayers,
+    durationMonths: sub.durationMonths ?? (sub.plan === 'year' ? 12 : 1),
+    startDate: sub.startDate,
+    endDate: sub.endDate,
+  };
+  try {
+    if (wasSubscribed) {
+      await PlatformSubscriptionRecord.findOneAndUpdate(
+        { academyId: sub.academyId, endDate: oldEndDate, voided: false },
+        { $set: period },
+        { sort: { historyAt: -1 } }
+      );
+      return;
+    }
+    await PlatformSubscriptionRecord.create({
+      ...period,
+      academyId: sub.academyId,
+      academyName: academy.name,
+      portalIncluded: sub.playerPortalEnabled === true,
+      currency: currencyOf(academy.currency),
+      date: cairoDateStr(now),
+      historyAt: now,
+      createdBy: req.user._id,
+      createdByName: req.user.name || '',
+    });
+  } catch (err) {
+    // الاشتراك نفسه اتحفظ؛ لا نُفشل التعديل بسبب السجل.
+    logger.error(`[PLATFORM-SUB] record sync failed for academy ${sub.academyId}: ${err.message}`);
+  }
+};
+
 // PATCH /api/v1/platform/subscriptions/:academyId
 // body: { plan?, maxPlayers?, status? } — تعديل بدون إنشاء اشتراك جديد + تسجيل في History.
 const updateSubscription = async (req, res, next) => {
   const { academyId } = req.params;
-  const { plan, maxPlayers, durationMonths, status, playerPortalEnabled } = req.body;
+  const { plan, maxPlayers, durationMonths, playerPortalEnabled } = req.body;
+  let { status } = req.body;
 
-  const academy = await Academy.findById(academyId).select('name');
+  const academy = await Academy.findById(academyId).select('name currency');
   if (!academy) return next(new AppError('الأكاديمية غير موجودة', 404));
 
   const sub = await ensureSubscription(academyId);
   const now = new Date();
   let action = 'UPDATED';
   const months = normalizeDurationMonths(durationMonths);
+  const wasSubscribed = everSubscribed(sub);
+  const oldEndDate = sub.endDate;
+
+  // أكاديمية لم تشترك قط: "نشط" بلا باقة تعني التجربة (نوافذ التعديل القديمة
+  // ترسل active مع أي حفظ فكانت تحوّل التجريبي إلى نشط).
+  if (status === 'active' && !wasSubscribed && sub.plan === 'trial' && plan === undefined) status = 'trial';
 
   if (plan !== undefined) sub.plan = plan;
 
@@ -177,12 +276,15 @@ const updateSubscription = async (req, res, next) => {
     if (sub.effectiveStatus() !== 'active' && new Date() <= sub.endDate) sub.status = 'active';
   }
 
-  if (maxPlayers !== undefined) sub.maxPlayers = maxPlayers;
+  if (maxPlayers !== undefined) {
+    sub.maxPlayers = Number(maxPlayers);
+    sub.packageSize = packageSizeOf(req.body.packageSize, maxPlayers);
+  }
 
   if (status !== undefined && status !== sub.status) {
     sub.status = status;
     if (status === 'suspended') action = 'SUSPENDED';
-    else if (status === 'active') action = 'REACTIVATED';
+    else if (status === 'active' || status === 'trial') action = 'REACTIVATED';
   }
 
   // تعديل ميزة بوابة اللاعب بشكل مستقل عن حالة الاشتراك.
@@ -202,6 +304,7 @@ const updateSubscription = async (req, res, next) => {
     changedAt: now,
   });
   await sub.save();
+  await syncRecordAfterEdit({ req, academy, sub, wasSubscribed, oldEndDate, now });
 
   logger.info(`Subscription updated for academy ${academyId}`);
   logActivity(req, {
@@ -320,7 +423,69 @@ const getSubscriptionHistory = async (req, res, next) => {
   return sendSuccess(res, { data: sub.history || [], message: 'تم جلب سجل الاشتراك بنجاح' });
 };
 
+// GET /platform/subscriptions/records?search&state=paid|unpaid|voided&academyId&from&to&page&limit
+const listRecords = async (req, res) => {
+  const { state, academyId, from, to, search } = req.query;
+  const filter = {};
+  if (academyId) filter.academyId = academyId;
+  if (state === 'voided') filter.voided = true;
+  else if (state === 'paid' || state === 'unpaid') Object.assign(filter, { voided: false, paid: state === 'paid' });
+  if (from || to) filter.date = { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) };
+
+  const q = normalizeArabic(search);
+  const all = await PlatformSubscriptionRecord.find(filter).sort({ historyAt: -1 }).lean();
+  const rows = q ? all.filter((r) => normalizeArabic(r.academyName).includes(q)) : all;
+
+  const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 30, 1), 100);
+  return sendPaginated(res, {
+    data: rows.slice((page - 1) * limit, page * limit),
+    total: rows.length,
+    page,
+    limit,
+    message: 'تم جلب سجل الاشتراكات بنجاح',
+  });
+};
+
+// PATCH /platform/subscriptions/records/:id — body: { paid?, paidOn?, amount?, note?, voided? }
+const updateRecord = async (req, res, next) => {
+  const record = await PlatformSubscriptionRecord.findById(req.params.id);
+  if (!record) return next(new AppError('السطر غير موجود', 404));
+
+  const { voided, note } = req.body;
+  if (voided !== undefined) record.voided = asBool(voided);
+  const editsPayment = ['paid', 'paidOn', 'amount'].some((k) => req.body[k] !== undefined);
+  if (editsPayment) {
+    if (record.voided) return next(new AppError('السطر ملغي — رجّعه الأول', 400));
+    const payment = parsePayment(req.body, { current: record });
+    if (payment.error) return next(new AppError(payment.error, 400));
+    record.set(payment);
+  }
+  if (note !== undefined) record.note = note;
+  await record.save();
+
+  logger.info(`Platform record ${record._id}: paid=${record.paid} amount=${record.amount} voided=${record.voided} by ${req.user._id}`);
+  // لا logActivity هنا: سجل النشاط يراه مدير الأكاديمية، ومدفوعات المنصة لا تخصّه.
+  return sendSuccess(res, { data: record, message: 'تم حفظ التعديل' });
+};
+
+// GET /platform/subscriptions/revenue?from&to — لكل عملة على حدة.
+const getRevenue = async (req, res, next) => {
+  const range = revenueRange(req.query.from, req.query.to);
+  if (range.error) return next(new AppError(range.error, 400));
+  const records = await PlatformSubscriptionRecord.find({ voided: false })
+    .select('academyId academyName packageSize currency amount paid paidOn date voided')
+    .lean();
+  return sendSuccess(res, {
+    data: { from: range.fromStr, to: range.toStr, currencies: buildRevenue(records, range) },
+    message: 'تم جلب الإيرادات بنجاح',
+  });
+};
+
 module.exports = {
+  listRecords,
+  updateRecord,
+  getRevenue,
   listAcademiesSubscriptions,
   activateSubscription,
   updateSubscription,

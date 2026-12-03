@@ -77,6 +77,11 @@ const academySubscriptionSchema = new mongoose.Schema(
     durationMonths: {
       type: Number,
     },
+    // الباقة المختارة (100/200/300) عندما يُعدَّل العدد يدوياً (300 ← 400).
+    packageSize: {
+      type: Number,
+      default: null,
+    },
     // ميزة بوابة اللاعب (Player Portal): حسابات دخول اللاعبين متاحة فقط
     // عند تفعيلها. false افتراضياً — الأكاديميات الجديدة تُفعَّل لها أثناء
     // التسجيل (trial)، والقديمة تبقى معطّلة حتى يفعّلها Super Admin.
