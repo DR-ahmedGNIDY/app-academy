@@ -1,6 +1,6 @@
 const express = require('express');
 const { body } = require('express-validator');
-const { login, logout, getMe, updateMe, changePassword, refresh } = require('../controllers/auth.controller');
+const { login, logout, getMe, updateMe, changePassword, refresh, deleteAccount } = require('../controllers/auth.controller');
 const { protect } = require('../middleware/auth.middleware');
 const validate = require('../middleware/validate');
 
@@ -26,5 +26,10 @@ router.patch('/change-password', protect, [
   body('currentPassword').notEmpty().withMessage('كلمة المرور الحالية مطلوبة'),
   body('newPassword').isLength({ min: 8 }).withMessage('كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل'),
 ], validate, changePassword);
+
+// حذف الحساب ذاتياً (متطلب App Store) — يحتاج تأكيد كلمة المرور.
+router.post('/delete-account', protect, [
+  body('password').notEmpty().withMessage('كلمة المرور مطلوبة'),
+], validate, deleteAccount);
 
 module.exports = router;

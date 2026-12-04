@@ -1,7 +1,7 @@
 const express = require('express');
 const { body } = require('express-validator');
 const rateLimit = require('express-rate-limit');
-const { playerLogin, playerMe } = require('../controllers/playerAuth.controller');
+const { playerLogin, playerMe, playerDeleteAccount } = require('../controllers/playerAuth.controller');
 const { protectPlayer } = require('../middleware/protectPlayer');
 const validate = require('../middleware/validate');
 
@@ -30,5 +30,14 @@ router.post(
 
 // GET /api/v1/auth/player/me
 router.get('/me', protectPlayer, playerMe);
+
+// POST /api/v1/auth/player/delete-account
+router.post(
+  '/delete-account',
+  protectPlayer,
+  [body('password').notEmpty().withMessage('كلمة المرور مطلوبة')],
+  validate,
+  playerDeleteAccount
+);
 
 module.exports = router;

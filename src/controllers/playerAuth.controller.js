@@ -1,5 +1,6 @@
 const PlayerAccount = require('../models/playerAccount.model');
 const Academy = require('../models/academy.model');
+const DeviceToken = require('../models/deviceToken.model');
 const { checkPlayerPortal, portalDisabledMessage } = require('../utils/playerPortal');
 const AppError = require('../utils/AppError');
 const { generatePlayerToken } = require('../utils/jwt');
@@ -77,4 +78,19 @@ const playerMe = async (req, res, next) => {
   return sendSuccess(res, { data: buildPlayerPayload(account, academy?.name) });
 };
 
-module.exports = { playerLogin, playerMe };
+// POST /api/v1/auth/player/delete-account (protectPlayer) — حذف اللاعب لحساب الدخول
+// الخاص به (متطلب App Store 5.1.1(v)). يُحذف حساب الدخول وتوكنات إشعاراته فقط؛
+// سجل اللاعب واشتراكاته وحضوره ملك الأكاديمية ولا تُمسّ.
+const playerDeleteAccount = async (req, res, next) => {
+  const account = await PlayerAccount.findById(req.playerAccount._id).select('+password');
+  if (!account || !(await account.comparePassword(req.body.password))) {
+    return next(new AppError('كلمة المرور غير صحيحة', 400));
+  }
+  const playerId = account.playerId;
+  await DeviceToken.deleteMany({ ownerType: 'player', ownerId: playerId });
+  await account.deleteOne();
+  logger.info(`Player account self-deleted: ${account.username} (${account._id})`);
+  return sendSuccess(res, { message: 'تم حذف الحساب' });
+};
+
+module.exports = { playerLogin, playerMe, playerDeleteAccount };

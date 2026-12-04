@@ -1,4 +1,6 @@
+const crypto = require('crypto');
 const User = require('../models/user.model');
+const DeviceToken = require('../models/deviceToken.model');
 const AcademySubscription = require('../models/academySubscription.model');
 const AppError = require('../utils/AppError');
 const { generateToken, generateRefreshToken, verifyRefreshToken } = require('../utils/jwt');
@@ -145,7 +147,34 @@ const changePassword = async (req, res, next) => {
   });
 };
 
-module.exports = { login, logout, getMe, updateMe, changePassword };
+// POST /api/v1/auth/delete-account — حذف المستخدم لحسابه بنفسه (متطلب App Store 5.1.1(v)).
+// يُعطَّل الحساب ويُجهَّل (بريد/اسم/كلمة مرور) وتُرفع tokenVersion فتسقط كل
+// الجلسات، وتُحذف توكنات الإشعارات. بيانات الأكاديمية التشغيلية لا تُمسّ.
+const deleteAccount = async (req, res, next) => {
+  const { password } = req.body;
+  const user = await User.findById(req.user._id).select('+password');
+  if (!user) return next(new AppError('المستخدم غير موجود', 404));
+  if (user.role === 'super_admin') {
+    return next(new AppError('لا يمكن حذف حساب مدير المنصة من التطبيق', 403));
+  }
+  if (!(await user.comparePassword(password))) {
+    return next(new AppError('كلمة المرور غير صحيحة', 400));
+  }
+
+  const oldEmail = user.email;
+  user.email = `deleted_${user._id}@deleted.nosait.com`;
+  user.name = 'حساب محذوف';
+  user.permissions = [];
+  user.isActive = false;
+  user.password = crypto.randomBytes(24).toString('hex'); // يرفع tokenVersion تلقائياً
+  await user.save();
+  await DeviceToken.deleteMany({ ownerType: 'user', ownerId: user._id });
+
+  logger.info(`Account self-deleted: ${oldEmail} (${user._id})`);
+  return sendSuccess(res, { message: 'تم حذف الحساب' });
+};
+
+module.exports = { login, logout, getMe, updateMe, changePassword, deleteAccount };
 
 // ─── POST /auth/refresh ───────────────────────────────────────────────────────
 // يبدّل refresh token صالحاً بتوكن دخول جديد + refresh token جديد (تدوير)،
