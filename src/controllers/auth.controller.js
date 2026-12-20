@@ -32,6 +32,22 @@ const buildSubscriptionPayload = async (user) => {
   };
 };
 
+// بيانات المستخدم في ردود login و GET/PATCH /auth/me — مصدر واحد حتى لا يسقط
+// حقل من رد دون الآخر. permissions تخص دور admin فقط (الفرونت يفتح له الشاشات
+// حسبها)؛ super_admin و academy_admin غير مقيَّدين بها فتُرسل فارغة.
+const buildUserData = (user, subscription) => ({
+  _id: user._id,
+  name: user.name,
+  email: user.email,
+  role: user.role,
+  permissions: user.role === 'admin' ? (user.permissions || []) : [],
+  academy_id: user.academyId ? user.academyId._id : null,
+  academy_name: user.academyId ? user.academyId.name : null,
+  created_at: user.created_at,
+  // اشتراك الأكاديمية (Academy-level) — null لـ super_admin أو بلا وثيقة اشتراك.
+  subscription,
+});
+
 const login = async (req, res, next) => {
   const { email, password } = req.body;
 
@@ -57,17 +73,7 @@ const login = async (req, res, next) => {
     message: 'تم تسجيل الدخول بنجاح',
     token,
     refreshToken,
-    data: {
-      _id: user._id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      academy_id: user.academyId ? user.academyId._id : null,
-      academy_name: user.academyId ? user.academyId.name : null,
-      created_at: user.created_at,
-      // اشتراك الأكاديمية (Academy-level) — null لـ super_admin أو بلا وثيقة اشتراك.
-      subscription,
-    },
+    data: buildUserData(user, subscription),
   });
 };
 
@@ -81,19 +87,7 @@ const getMe = async (req, res, next) => {
 
   const subscription = await buildSubscriptionPayload(user);
 
-  return sendSuccess(res, {
-    data: {
-      _id: user._id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      academy_id: user.academyId ? user.academyId._id : null,
-      academy_name: user.academyId ? user.academyId.name : null,
-      created_at: user.created_at,
-      // اشتراك الأكاديمية (Academy-level) — null لـ super_admin أو بلا وثيقة اشتراك.
-      subscription,
-    },
-  });
+  return sendSuccess(res, { data: buildUserData(user, subscription) });
 };
 
 // PATCH /api/v1/auth/me — current user updates own profile (name only)
@@ -111,17 +105,7 @@ const updateMe = async (req, res, next) => {
 
   return sendSuccess(res, {
     message: 'تم تحديث البيانات بنجاح',
-    data: {
-      _id: user._id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      academy_id: user.academyId ? user.academyId._id : null,
-      academy_name: user.academyId ? user.academyId.name : null,
-      created_at: user.created_at,
-      // اشتراك الأكاديمية (Academy-level) — null لـ super_admin أو بلا وثيقة اشتراك.
-      subscription,
-    },
+    data: buildUserData(user, subscription),
   });
 };
 
@@ -206,3 +190,4 @@ const refresh = async (req, res, next) => {
 };
 
 module.exports.refresh = refresh;
+module.exports.buildUserData = buildUserData;

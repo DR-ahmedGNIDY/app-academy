@@ -8,7 +8,7 @@ const {
   deleteExpense,
   getExpenseReport,
 } = require('../controllers/expense.controller');
-const { protect, restrictTo } = require('../middleware/auth.middleware');
+const { protect, restrictTo, requirePermission } = require('../middleware/auth.middleware');
 const { blockIfNotWritable } = require('../middleware/subscriptionGuard');
 const validate = require('../middleware/validate');
 const Expense = require('../models/expense.model');
@@ -16,6 +16,17 @@ const Expense = require('../models/expense.model');
 const router = express.Router();
 
 router.use(protect);
+
+// GET /expenses (قراءة فقط) — للمشرف الذي يملك التقارير + الإيرادات معاً (تقرير
+// المصروفات). الـ controller يقيّد بأكاديمية المستخدم. باقي المسارات للمدير فقط.
+router.get(
+  '/',
+  restrictTo('academy_admin', 'admin'),
+  requirePermission('view_reports'),
+  requirePermission('view_dashboard_revenue'),
+  (req, res, next) => getExpenses(req, res, next)
+);
+
 router.use(restrictTo('academy_admin'));
 // حارس اشتراك المنصة: يمنع الكتابة عند انتهاء/تعليق الاشتراك (لا يمسّ GET).
 router.use(blockIfNotWritable);

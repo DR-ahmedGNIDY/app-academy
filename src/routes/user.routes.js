@@ -3,6 +3,7 @@ const { body, param } = require('express-validator');
 const {
   createUser,
   updateUser,
+  updateUserAccess,
   resetUserPassword,
   deleteUser,
   activateUser,
@@ -53,6 +54,19 @@ const updateUserValidators = [
     .normalizeEmail(),
 ];
 
+// تعديل الدور/الصلاحيات — الحقلان اختياريان، والقيم محصورة في القائمة المعتمدة.
+const updateAccessValidators = [
+  body('role')
+    .optional()
+    .isIn(['academy_admin', 'admin']).withMessage('الدور غير صحيح'),
+  body('permissions')
+    .optional()
+    .isArray().withMessage('الصلاحيات يجب أن تكون قائمة'),
+  body('permissions.*')
+    .optional()
+    .isIn(ADMIN_PERMISSIONS).withMessage('صلاحية غير صحيحة'),
+];
+
 const mongoIdParam = (paramName) =>
   param(paramName).isMongoId().withMessage(`معرف ${paramName} غير صحيح`);
 
@@ -95,6 +109,17 @@ router.put(
   updateUserValidators,
   validate,
   updateUser
+);
+
+// PATCH /api/v1/users/:id/access — تغيير الدور و/أو الصلاحيات (ليس للحساب نفسه)
+router.patch(
+  '/:id/access',
+  protect,
+  restrictTo('super_admin', 'academy_admin'),
+  mongoIdParam('id'),
+  updateAccessValidators,
+  validate,
+  updateUserAccess
 );
 
 // PATCH /api/v1/users/:id/reset-password — super_admin، أو academy_admin داخل نطاق أكاديميته

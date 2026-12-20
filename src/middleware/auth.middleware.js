@@ -40,13 +40,14 @@ const restrictTo = (...roles) => {
   };
 };
 
-// super_admin/academy_admin غير مقيَّدين؛ role='admin' يحتاج المفتاح ضمن permissions.
-const requirePermission = (key) => {
+// super_admin/academy_admin غير مقيَّدين؛ role='admin' يحتاج أحد المفاتيح ضمن permissions.
+// أكثر من مفتاح = يكفي أيٌّ منها (OR). لاشتراط مفتاحين معاً تُسلسَل الدالة مرتين.
+const requirePermission = (...keys) => {
   return (req, res, next) => {
     if (req.user.role === 'super_admin' || req.user.role === 'academy_admin') {
       return next();
     }
-    if (req.user.role === 'admin' && req.user.permissions?.includes(key)) {
+    if (req.user.role === 'admin' && keys.some((k) => req.user.permissions?.includes(k))) {
       return next();
     }
     return next(new AppError('ليس لديك صلاحية لتنفيذ هذا الإجراء', 403));

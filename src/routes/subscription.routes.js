@@ -126,7 +126,9 @@ router.get('/player/:playerId', getSubscriptionsByPlayer);
 router.get('/player/:playerId/defaults', getSubscriptionDefaults);
 
 // GET  /subscriptions/academy/:academyId/player-status — خريطة playerId → active/expired
-router.get('/academy/:academyId/player-status', restrictTo('super_admin', 'academy_admin'), getAcademyPlayerStatusMap);
+// متاحة للمشرف أيضاً: قائمة اللاعبين تعرض حالة الاشتراك (بدونها يظهر الكل "جديد").
+// الـ controller يقيّد غير super_admin بأكاديميته.
+router.get('/academy/:academyId/player-status', restrictTo('super_admin', 'academy_admin', 'admin'), getAcademyPlayerStatusMap);
 
 // GET  /subscriptions/academy/:academyId/revenue — admin needs view_dashboard_revenue permission
 router.get('/academy/:academyId/revenue', requirePermission('view_dashboard_revenue'), getRevenueSummary);
@@ -134,8 +136,9 @@ router.get('/academy/:academyId/revenue', requirePermission('view_dashboard_reve
 // GET  /subscriptions/academy/:academyId/debts — اللاعبون عليهم مبالغ متبقية
 router.get('/academy/:academyId/debts', requirePermission('record_subscriptions'), getAcademyDebts);
 
-// GET  /subscriptions/academy/:academyId — admin blocked (uses player-level access instead)
-router.get('/academy/:academyId', restrictTo('super_admin', 'academy_admin'), getSubscriptionsByAcademy);
+// GET  /subscriptions/academy/:academyId — المشرف يحتاج view_reports (تقارير اللاعبين
+// والاشتراكات) أو record_subscriptions. الـ controller يقيّد غير super_admin بأكاديميته.
+router.get('/academy/:academyId', requirePermission('view_reports', 'record_subscriptions'), getSubscriptionsByAcademy);
 
 // GET  /subscriptions/:id
 router.get('/:id', getSubscriptionById);

@@ -135,6 +135,71 @@ const updateUser = async (req, res, next) => {
 };
 
 /**
+ * PATCH /api/v1/users/:id/access
+ * super_admin — أي مستخدم؛ academy_admin — مستخدمي أكاديميته فقط (وليس حسابه هو).
+ * يغيّر الدور (academy_admin ↔ admin) و/أو صلاحيات حساب admin.
+ * - role غائب = يبقى الدور الحالي.
+ * - permissions غائبة مع دور admin = تبقى الصلاحيات الحالية.
+ * - التحويل إلى academy_admin يفرّغ permissions (الدور غير مقيَّد بها).
+ * - لا يُسمح بتحويل آخر مدير أكاديمية نشط إلى مشرف (حتى لا تبقى الأكاديمية بلا مدير).
+ * السيرفر يقرأ المستخدم من قاعدة البيانات مع كل طلب، فالتغيير يسري فوراً على
+ * الـ API؛ شاشات تطبيق الموظف تتحدّث عند فتحه التالي (/auth/me).
+ */
+const updateUserAccess = async (req, res, next) => {
+  const { role: requestedRole, permissions } = req.body;
+
+  const user = await User.findById(req.params.id);
+  if (!user) {
+    return next(new AppError('المستخدم غير موجود', 404));
+  }
+  if (user.role === 'super_admin') {
+    return next(new AppError('لا يمكن تعديل صلاحيات حساب المدير العام', 403));
+  }
+
+  const scopeError = denyIfOutOfScope(req, user, { allowSelf: false });
+  if (scopeError) return next(scopeError);
+
+  const newRole = requestedRole || user.role;
+
+  if (user.role === 'academy_admin' && newRole === 'admin' && user.isActive) {
+    const otherAdmins = await User.countDocuments({
+      academyId: user.academyId,
+      role: 'academy_admin',
+      isActive: true,
+      _id: { $ne: user._id },
+    });
+    if (otherAdmins === 0) {
+      return next(new AppError('لا يمكن تحويل آخر مدير للأكاديمية إلى مشرف', 400));
+    }
+  }
+
+  let newPermissions = [];
+  if (newRole === 'admin') {
+    newPermissions = Array.isArray(permissions)
+      ? [...new Set(permissions.filter((p) => ADMIN_PERMISSIONS.includes(p)))]
+      : (user.permissions || []);
+  }
+
+  user.role = newRole;
+  user.permissions = newPermissions;
+  await user.save();
+  await user.populate('academyId', 'name');
+
+  logger.info(
+    `User access updated: ${user.email} → role=${newRole} perms=[${newPermissions.join(',')}] by ${req.user.email}`
+  );
+  logActivity(req, {
+    actionType: 'UPDATE_USER', entityType: 'USER',
+    entityId: user._id, entityName: user.name, academyId: user.academyId?._id || user.academyId,
+  });
+
+  return sendSuccess(res, {
+    data: user,
+    message: 'تم تحديث صلاحيات المستخدم بنجاح',
+  });
+};
+
+/**
  * PATCH /api/v1/users/:id/reset-password
  * super_admin — أي مستخدم؛ academy_admin — مستخدمي أكاديميته فقط.
  * Uses the same bcrypt hashing via the user model pre-save hook.
@@ -314,6 +379,7 @@ const getUserById = async (req, res, next) => {
 module.exports = {
   createUser,
   updateUser,
+  updateUserAccess,
   resetUserPassword,
   deleteUser,
   activateUser,
