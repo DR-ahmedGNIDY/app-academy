@@ -6,6 +6,7 @@ const { sendSuccess } = require('../utils/apiResponse');
 const { generateStrongPassword } = require('../utils/generatePassword');
 const { logActivity } = require('../utils/activityLogger');
 const logger = require('../utils/logger');
+const { scopeFilter, canSeeRecordBranch } = require('../utils/branchScope');
 
 // إدارة حسابات دخول اللاعبين من داخل لوحة الأكاديمية (وليس بوابة اللاعب).
 // كل الدوال إضافية بالكامل — لا تمسّ أي API قائمة.
@@ -21,6 +22,9 @@ const loadAuthorizedPlayer = async (req) => {
     player.academyId.toString() !== req.user.academyId?.toString()
   ) {
     return { error: new AppError('ليس لديك صلاحية على هذا اللاعب', 403) };
+  }
+  if (!canSeeRecordBranch(req.user, player.branchId)) {
+    return { error: new AppError('هذا اللاعب تابع لفرع ليس لديك صلاحية عليه', 403) };
   }
   return { player };
 };
@@ -176,8 +180,9 @@ const getAccountStats = async (req, res, next) => {
     academyId = req.user.academyId;
   }
 
+  const branchScope = scopeFilter(req);
   const [totalActive, accountPlayerIds, portalEnabled] = await Promise.all([
-    Player.countDocuments({ academyId, isActive: true }),
+    Player.countDocuments({ academyId, isActive: true, ...branchScope }),
     PlayerAccount.find({ academyId }).distinct('playerId'),
     isPortalEnabled(academyId),
   ]);
@@ -185,6 +190,7 @@ const getAccountStats = async (req, res, next) => {
   const withAccount = await Player.countDocuments({
     academyId,
     isActive: true,
+    ...branchScope,
     _id: { $in: accountPlayerIds },
   });
 

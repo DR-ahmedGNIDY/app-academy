@@ -6,6 +6,7 @@ const { sendSuccess, sendPaginated } = require('../utils/apiResponse');
 const { deleteImage } = require('../config/cloudinary');
 const logger = require('../utils/logger');
 const { logActivity } = require('../utils/activityLogger');
+const { scopeFilter, assertRecordBranch } = require('../utils/branchScope');
 
 // نفس نمط الألبوم/المجموعات: super_admin وحده يمرّر academyId صراحةً،
 // وكل من عداه مُقيَّد حتمياً بأكاديميته.
@@ -285,7 +286,9 @@ const getOrders = async (req, res, next) => {
   const limit = Math.min(60, Math.max(1, parseInt(req.query.limit) || 20));
   const skip = (page - 1) * limit;
 
-  const filter = { academyId };
+  // المنتجات للأكاديمية كلها، لكن الطلبات تبع فرع اللاعب وقت الطلب.
+  const branchScope = scopeFilter(req);
+  const filter = { academyId, ...branchScope };
   const validStatus = ['pending', 'contacted', 'completed', 'cancelled'];
   if (req.query.status && validStatus.includes(req.query.status)) {
     filter.status = req.query.status;
@@ -294,7 +297,7 @@ const getOrders = async (req, res, next) => {
   const [items, total, pendingCount] = await Promise.all([
     StoreOrder.find(filter).sort({ created_at: -1 }).skip(skip).limit(limit),
     StoreOrder.countDocuments(filter),
-    StoreOrder.countDocuments({ academyId, status: 'pending' }),
+    StoreOrder.countDocuments({ academyId, status: 'pending', ...branchScope }),
   ]);
 
   return res.status(200).json({
@@ -318,6 +321,7 @@ const updateOrderStatus = async (req, res, next) => {
   const order = await StoreOrder.findById(req.params.id);
   if (!order) return next(new AppError('الطلب غير موجود', 404));
   assertAccess(req, order);
+  assertRecordBranch(req, order, { message: 'هذا الطلب تابع لفرع ليس لديك صلاحية عليه' });
 
   const validStatus = ['pending', 'contacted', 'completed', 'cancelled'];
   const status = String(req.body.status || '');

@@ -7,6 +7,11 @@ const AppError = require('../utils/AppError');
 const { sendSuccess, sendPaginated } = require('../utils/apiResponse');
 const logger = require('../utils/logger');
 const { logActivity } = require('../utils/activityLogger');
+const {
+  scopeFilter, assertRecordBranch, resolveWriteBranch, applyWriteBranch, accessFilter,
+} = require('../utils/branchScope');
+
+const GROUP_OTHER_BRANCH = 'هذه المجموعة تابعة لفرع ليس لديك صلاحية عليها';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -30,6 +35,7 @@ const assertAccess = (req, group) => {
   ) {
     throw new AppError('ليس لديك صلاحية للوصول إلى هذه المجموعة', 403);
   }
+  assertRecordBranch(req, group, { message: GROUP_OTHER_BRANCH });
 };
 
 // المدرب يُعرض باسمه (populate خفيف لاسم الموظف فقط).
@@ -115,7 +121,7 @@ const getGroups = async (req, res, next) => {
   const skip = (page - 1) * limit;
 
   const academyId = resolveAcademyFilter(req);
-  const filter = { academyId };
+  const filter = { academyId, ...scopeFilter(req) };
   // بحث بالاسم (اختياري).
   if (req.query.search && req.query.search.trim().length > 0) {
     filter.name = { $regex: req.query.search.trim(), $options: 'i' };
@@ -141,7 +147,7 @@ const getGroupsByAcademy = async (req, res, next) => {
     return next(new AppError('ليس لديك صلاحية للوصول إلى مجموعات هذه الأكاديمية', 403));
   }
 
-  const filter = { academyId };
+  const filter = { academyId, ...scopeFilter(req) };
 
   const groups = await Group.find(filter).populate(COACH_POPULATE).sort({ order: 1, name: 1 });
   const data = await withOccupancy(groups);
@@ -186,6 +192,8 @@ const createGroup = async (req, res, next) => {
 
   if (req.body.capacity !== undefined) groupData.capacity = req.body.capacity;
   if (req.body.isActive !== undefined) groupData.isActive = req.body.isActive;
+  // الفرع: المبعوت/المختار، أو فرع الموظف المقصور، أو الرئيسي.
+  applyWriteBranch(groupData, await resolveWriteBranch(req, academyId));
   // المجموعة الجديدة تُلحق في نهاية ترتيب الأكاديمية.
   groupData.order = await Group.countDocuments({ academyId });
   const group = new Group(groupData);
@@ -219,8 +227,26 @@ const updateGroup = async (req, res, next) => {
   const coachPriceError = await applyCoachAndPrice(req, group);
   if (coachPriceError) return next(coachPriceError);
 
+  // نقل المجموعة لفرع تاني (مثلاً أكاديمية كانت عاملة المجموعات كفروع): لاعبينها النشطين
+  // بيتنقلوا معاها، وتاريخهم القديم بيفضل على الفرع القديم.
+  let movedPlayers = 0;
+  const bodyBranch = req.body.branchId;
+  if (bodyBranch !== undefined && bodyBranch !== null && bodyBranch !== '' &&
+      String(bodyBranch) !== String(group.branchId)) {
+    const target = await resolveWriteBranch(req, group.academyId, { fromQuery: false });
+    if (target.branchId) {
+      group.branchId = target.branchId;
+      const moved = await Player.updateMany(
+        { academyId: group.academyId, groupId: group._id, isActive: true },
+        { $set: { branchId: target.branchId } }
+      );
+      movedPlayers = moved.modifiedCount;
+    }
+  }
+
   await group.save();
   await group.populate(COACH_POPULATE);
+  if (movedPlayers) logger.info(`Group ${group.name} moved to branch ${group.branchId} with ${movedPlayers} players`);
 
   logger.info(`Group updated: ${group.name}`);
   logActivity(req, {
@@ -271,7 +297,7 @@ const reorderGroups = async (req, res, next) => {
   if (ids.length === 0) return next(new AppError('قائمة الترتيب مطلوبة', 422));
 
   // تأكيد أن كل المجموعات تخصّ هذه الأكاديمية (حارس عزل).
-  const owned = await Group.find({ _id: { $in: ids } }).select('academyId');
+  const owned = await Group.find({ _id: { $in: ids }, ...accessFilter(req.user) }).select('academyId');
   const allOwned = owned.length === ids.length &&
     owned.every((g) => g.academyId.toString() === scopeId.toString());
   if (!allOwned) {
@@ -301,9 +327,10 @@ const movePlayers = async (req, res, next) => {
   if (playerIds.length === 0) return next(new AppError('قائمة اللاعبين مطلوبة', 422));
 
   // عزل: كل اللاعبين يجب أن يكونوا ضمن نفس أكاديمية المجموعة.
+  // والموظف المقصور ينقل لاعبين من فروعه بس. اللاعب بيتنقل لفرع المجموعة الجديدة.
   const result = await Player.updateMany(
-    { _id: { $in: playerIds }, academyId: targetGroup.academyId },
-    { $set: { groupId: targetGroup._id } }
+    { _id: { $in: playerIds }, academyId: targetGroup.academyId, ...accessFilter(req.user) },
+    { $set: { groupId: targetGroup._id, ...(targetGroup.branchId ? { branchId: targetGroup.branchId } : {}) } }
   );
 
   logger.info(`Moved ${result.modifiedCount} players to group: ${targetGroup.name}`);
@@ -324,7 +351,7 @@ const movePlayers = async (req, res, next) => {
 // من وظيفته فيها "مدرب" يظهر أولاً.
 const getCoachOptions = async (req, res, next) => {
   const academyId = resolveAcademyFilter(req);
-  const staff = await Staff.find({ academyId, isActive: true })
+  const staff = await Staff.find({ academyId, isActive: true, ...scopeFilter(req) })
     .select('fullName position')
     .sort({ fullName: 1 })
     .lean();

@@ -6,6 +6,14 @@ const logger = require('../utils/logger');
 const { logActivity } = require('../utils/activityLogger');
 const { notify } = require('../utils/notificationService');
 const { matchRevenueTotal } = require('../utils/matchRevenue');
+const {
+  scopeFilter, assertRecordBranch, resolveWriteBranch, applyWriteBranch, accessFilter, canSeeRecordBranch,
+} = require('../utils/branchScope');
+
+// الفروع: المباراة ممكن تبقى لفرع أو عامة (branchId = null، مباراة للأكاديمية كلها).
+// المباراة العامة بتظهر لكل الفروع، وموظف الفرع بيضيف/يدير لاعبين فروعه بس فيها،
+// لكن تعديلها أو حذفها لمدير الأكاديمية أو موظف كل الفروع.
+const MATCH_OTHER_BRANCH = 'هذه المباراة تابعة لفرع ليس لديك صلاحية عليه';
 
 // إعدادات المباراة القابلة للتعديل من فورم الإنشاء/التعديل.
 const applyFeeSettings = (match, body) => {
@@ -35,12 +43,41 @@ const resolveAcademyFilter = (req) => {
   return req.user.academyId;
 };
 
-const assertAccess = (req, match) => {
+const assertAccess = (req, match, { write = false } = {}) => {
   if (
     req.user.role !== 'super_admin' &&
     match.academyId.toString() !== req.user.academyId?.toString()
   ) {
     throw new AppError('ليس لديك صلاحية للوصول إلى هذه المباراة', 403);
+  }
+  assertRecordBranch(req, match, { message: MATCH_OTHER_BRANCH, includeGeneral: !write });
+};
+
+/**
+ * JSON المباريات للمستخدم: في المباراة العامة موظف الفرع المقصور بيشوف لاعبين فروعه
+ * بس (الـ ids والمدفوعات والتذكيرات) — مدير الأكاديمية/كل الفروع بيشوف كله.
+ */
+const visibleMatches = async (req, matches) => {
+  const json = matches.map((m) => m.toJSON());
+  const access = accessFilter(req.user);
+  if (!Object.keys(access).length) return json;
+  const allIds = [...new Set(json.flatMap((m) => m.playerIds || []))];
+  const visible = new Set((await Player.find({ _id: { $in: allIds }, ...access }).select('_id').lean())
+    .map((pl) => String(pl._id)));
+  return json.map((m) => ({
+    ...m,
+    playerIds: (m.playerIds || []).filter((id) => visible.has(id)),
+    payments: (m.payments || []).filter((pay) => visible.has(pay.playerId)),
+    reminderLog: (m.reminderLog || []).filter((r) => visible.has(r.playerId)),
+  }));
+};
+const visibleMatch = async (req, match) => (await visibleMatches(req, [match]))[0];
+
+/** اللاعب ده من فروع المستخدم؟ (للإضافة/الإزالة/الدفع في مباراة) */
+const assertPlayerInUserBranches = async (req, playerId) => {
+  const player = await Player.findById(playerId).select('branchId').lean();
+  if (player && !canSeeRecordBranch(req.user, player.branchId)) {
+    throw new AppError('هذا اللاعب تابع لفرع ليس لديك صلاحية عليه', 403);
   }
 };
 
@@ -51,7 +88,7 @@ const getMatches = async (req, res, next) => {
   const limit = Math.min(60, Math.max(1, parseInt(req.query.limit) || 20));
   const skip = (page - 1) * limit;
 
-  const filter = { academyId };
+  const filter = { academyId, ...scopeFilter(req, { includeGeneral: true }) };
   if (req.query.sport) filter.sport = req.query.sport;
 
   const [items, total] = await Promise.all([
@@ -63,7 +100,7 @@ const getMatches = async (req, res, next) => {
   ]);
 
   return sendPaginated(res, {
-    data: items.map((i) => i.toJSON()),
+    data: await visibleMatches(req, items),
     total,
     page,
     limit,
@@ -77,12 +114,13 @@ const getMatch = async (req, res, next) => {
   if (!match) return next(new AppError('المباراة غير موجودة', 404));
   assertAccess(req, match);
 
-  const players = await Player.find({ _id: { $in: match.playerIds } }).select(
+  // في المباراة العامة موظف الفرع بيشوف لاعبين فروعه بس.
+  const players = await Player.find({ _id: { $in: match.playerIds }, ...accessFilter(req.user) }).select(
     'fullName playerCode image_url parentPhone parentName'
   );
 
   return sendSuccess(res, {
-    data: { match: match.toJSON(), players: players.map((p) => p.toJSON()) },
+    data: { match: await visibleMatch(req, match), players: players.map((p) => p.toJSON()) },
     message: 'تم جلب تفاصيل المباراة بنجاح',
   });
 };
@@ -94,8 +132,11 @@ const createMatch = async (req, res, next) => {
       ? req.body.academyId
       : req.user.academyId;
 
+  // الفرع: المبعوت/المختار، أو null صريح = مباراة عامة، أو فرع الموظف المقصور، أو الرئيسي.
+  const branch = applyWriteBranch({}, await resolveWriteBranch(req, academyId, { allowGeneral: true }));
   const match = await Match.create({
     academyId,
+    ...branch,
     sport: req.body.sport || null,
     name: String(req.body.name || '').trim(),
     location: String(req.body.location || '').trim(),
@@ -112,7 +153,7 @@ const createMatch = async (req, res, next) => {
     entityId: match._id, entityName: match.name, academyId,
   });
   return sendSuccess(res, {
-    data: match.toJSON(),
+    data: await visibleMatch(req, match),
     message: 'تم إنشاء المباراة بنجاح',
     statusCode: 201,
   });
@@ -122,7 +163,7 @@ const createMatch = async (req, res, next) => {
 const updateMatch = async (req, res, next) => {
   const match = await Match.findById(req.params.id);
   if (!match) return next(new AppError('المباراة غير موجودة', 404));
-  assertAccess(req, match);
+  assertAccess(req, match, { write: true });
 
   const allowed = ['name', 'location', 'date', 'time', 'notes', 'sport'];
   allowed.forEach((field) => {
@@ -137,14 +178,14 @@ const updateMatch = async (req, res, next) => {
     actionType: 'UPDATE_MATCH', entityType: 'MATCH',
     entityId: match._id, entityName: match.name, academyId: match.academyId,
   });
-  return sendSuccess(res, { data: match.toJSON(), message: 'تم تحديث المباراة بنجاح' });
+  return sendSuccess(res, { data: await visibleMatch(req, match), message: 'تم تحديث المباراة بنجاح' });
 };
 
 // ─── DELETE /matches/:id ───────────────────────────────────────────────────────
 const deleteMatch = async (req, res, next) => {
   const match = await Match.findById(req.params.id);
   if (!match) return next(new AppError('المباراة غير موجودة', 404));
-  assertAccess(req, match);
+  assertAccess(req, match, { write: true });
 
   await match.deleteOne();
 
@@ -164,6 +205,15 @@ const addPlayers = async (req, res, next) => {
   const ids = Array.isArray(req.body.playerIds) ? req.body.playerIds : [];
   if (ids.length === 0) return next(new AppError('قائمة اللاعبين مطلوبة', 400));
 
+  // موظف الفرع يضيف لاعبين من فروعه بس (ومن نفس الأكاديمية).
+  const allowedIds = new Set((await Player.find({
+    _id: { $in: ids.filter((id) => require('mongoose').isValidObjectId(String(id))) },
+    academyId: match.academyId,
+    ...accessFilter(req.user),
+  }).select('_id').lean()).map((p) => String(p._id)));
+  if (ids.some((id) => !allowedIds.has(String(id)))) {
+    return next(new AppError('بعض اللاعبين تابعين لفرع ليس لديك صلاحية عليه', 403));
+  }
   const existing = new Set(match.playerIds.map((id) => id.toString()));
   const added = ids.map(String).filter((id) => !existing.has(id));
   match.playerIds = Array.from(new Set([...existing, ...added]));
@@ -180,7 +230,7 @@ const addPlayers = async (req, res, next) => {
     });
   }
 
-  return sendSuccess(res, { data: match.toJSON(), message: 'تمت إضافة اللاعبين بنجاح' });
+  return sendSuccess(res, { data: await visibleMatch(req, match), message: 'تمت إضافة اللاعبين بنجاح' });
 };
 
 // ─── DELETE /matches/:id/players/:playerId ─────────────────────────────────────
@@ -189,6 +239,7 @@ const removePlayer = async (req, res, next) => {
   if (!match) return next(new AppError('المباراة غير موجودة', 404));
   assertAccess(req, match);
 
+  await assertPlayerInUserBranches(req, req.params.playerId);
   match.playerIds = match.playerIds.filter(
     (id) => id.toString() !== req.params.playerId
   );
@@ -197,7 +248,7 @@ const removePlayer = async (req, res, next) => {
   );
   await match.save();
 
-  return sendSuccess(res, { data: match.toJSON(), message: 'تمت إزالة اللاعب بنجاح' });
+  return sendSuccess(res, { data: await visibleMatch(req, match), message: 'تمت إزالة اللاعب بنجاح' });
 };
 
 // ─── POST /matches/:id/reminders/:playerId ─────────────────────────────────────
@@ -207,10 +258,11 @@ const logReminder = async (req, res, next) => {
   if (!match) return next(new AppError('المباراة غير موجودة', 404));
   assertAccess(req, match);
 
+  await assertPlayerInUserBranches(req, req.params.playerId);
   match.reminderLog.push({ playerId: req.params.playerId, sentAt: new Date() });
   await match.save();
 
-  return sendSuccess(res, { data: match.toJSON(), message: 'تم تسجيل التذكير بنجاح' });
+  return sendSuccess(res, { data: await visibleMatch(req, match), message: 'تم تسجيل التذكير بنجاح' });
 };
 
 // ─── POST /matches/:id/payments/:playerId ──────────────────────────────────────
@@ -222,6 +274,7 @@ const markPaid = async (req, res, next) => {
   if (!match.hasFee) return next(new AppError('هذه المباراة بلا اشتراك', 400));
   if (match.feeAmount == null) return next(new AppError('اكتب قيمة اشتراك المباراة أولاً', 400));
   const pid = req.params.playerId;
+  await assertPlayerInUserBranches(req, pid);
   if (!match.playerIds.some((id) => id.toString() === pid)) {
     return next(new AppError('اللاعب غير مسجّل في هذه المباراة', 400));
   }
@@ -229,7 +282,7 @@ const markPaid = async (req, res, next) => {
     match.payments.push({ playerId: pid, amount: match.feeAmount, paidAt: new Date() });
     await match.save();
   }
-  return sendSuccess(res, { data: match.toJSON(), message: 'تم تسجيل الدفع' });
+  return sendSuccess(res, { data: await visibleMatch(req, match), message: 'تم تسجيل الدفع' });
 };
 
 // ─── DELETE /matches/:id/payments/:playerId ────────────────────────────────────
@@ -237,9 +290,10 @@ const unmarkPaid = async (req, res, next) => {
   const match = await Match.findById(req.params.id);
   if (!match) return next(new AppError('المباراة غير موجودة', 404));
   assertAccess(req, match);
+  await assertPlayerInUserBranches(req, req.params.playerId);
   match.payments = match.payments.filter((p) => p.playerId.toString() !== req.params.playerId);
   await match.save();
-  return sendSuccess(res, { data: match.toJSON(), message: 'تم إلغاء تسجيل الدفع' });
+  return sendSuccess(res, { data: await visibleMatch(req, match), message: 'تم إلغاء تسجيل الدفع' });
 };
 
 // ─── GET /matches/revenue?startDate&endDate&sport ──────────────────────────────
@@ -254,7 +308,7 @@ const getMatchRevenue = async (req, res) => {
     to.setHours(23, 59, 59, 999);
   }
   const total = await matchRevenueTotal({
-    academyMatch: { academyId: new mongoose.Types.ObjectId(academyId.toString()) },
+    academyMatch: { academyId: new mongoose.Types.ObjectId(academyId.toString()), ...scopeFilter(req) },
     from, to,
     sport: req.query.sport || null,
   });

@@ -5,14 +5,16 @@ const {
   getAttendanceHistory,
   getAttendanceReport,
 } = require('../controllers/staffAttendance.controller');
-const { protect, restrictTo } = require('../middleware/auth.middleware');
+const { protect, restrictTo, requirePermission } = require('../middleware/auth.middleware');
 const { blockIfNotWritable } = require('../middleware/subscriptionGuard');
 const validate = require('../middleware/validate');
 
 const router = express.Router();
 
 router.use(protect);
-router.use(restrictTo('academy_admin'));
+// مدير الأكاديمية، أو مدير فرع معاه manage_staff (على موظفين فروعه بس).
+router.use(restrictTo('academy_admin', 'admin'));
+router.use(requirePermission('manage_staff'));
 // حارس اشتراك المنصة: يمنع الكتابة عند انتهاء/تعليق الاشتراك (لا يمسّ GET).
 router.use(blockIfNotWritable);
 

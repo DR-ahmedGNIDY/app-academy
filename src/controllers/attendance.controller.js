@@ -11,6 +11,8 @@ const escapeRegex = require('../utils/escapeRegex');
 const { activeFreeze, planResume, frozenDayRanges } = require('../utils/subscriptionFreeze');
 const Group = require('../models/group.model');
 const { buildRosterRows } = require('../utils/attendanceRoster');
+const { scopeFilter, canSeeRecordBranch, assertRecordBranch } = require('../utils/branchScope');
+const Branch = require('../models/branch.model');
 
 // أسماء أيام الأسبوع العربية مرتبطة بـ Date.getDay() (0 = الأحد ... 6 = السبت)
 // مطابقة تماماً للقيم المخزّنة في player.attendanceDays و SportsConstants.weekDays.
@@ -90,6 +92,19 @@ const recordAttendance = async (req, res, next) => {
     player.academyId.toString() !== req.user.academyId?.toString()
   ) {
     return next(new AppError('ليس لديك صلاحية لتسجيل حضور هذا اللاعب', 403));
+  }
+  // موظف فرع بيمسح كارت لاعب من فرع تاني: مرفوض برسالة واضحة فيها فرع اللاعب.
+  if (!canSeeRecordBranch(req.user, player.branchId)) {
+    const branch = player.branchId
+      ? await Branch.findById(player.branchId).select('name').lean()
+      : null;
+    logger.warn(`[ATTENDANCE] ${player.playerCode} belongs to another branch — refused for user ${req.user._id}`);
+    return next(new AppError(
+      branch
+        ? `اللاعب ${player.fullName} مسجّل في "${branch.name}" — لا يمكنك تسجيل حضوره لأنه ليس من فروعك`
+        : `اللاعب ${player.fullName} تابع لفرع ليس لديك صلاحية عليه`,
+      403
+    ));
   }
 
   const date = (localDate && /^\d{4}-\d{2}-\d{2}$/.test(localDate)) ? localDate : serverDateStr();
@@ -233,6 +248,8 @@ const getAttendance = async (req, res, next) => {
   if (req.query.playerId) {
     filter.playerId = req.query.playerId;
   }
+  // الحضور المسجّل على الفرع المختار / فروع الموظف.
+  Object.assign(filter, scopeFilter(req));
 
   const [records, total] = await Promise.all([
     Attendance.find(filter)
@@ -479,7 +496,7 @@ const getAttendanceReport = async (req, res, next) => {
   }
 
   // (ب) اللاعبون
-  const playerFilter = { academyId, isActive: true };
+  const playerFilter = { academyId, isActive: true, ...scopeFilter(req) };
   if (sport) playerFilter.sport = sport;
   if (subscriptionFilter === 'active') {
     playerFilter._id = {
@@ -622,7 +639,7 @@ const searchAttendancePlayers = async (req, res, next) => {
   if (!q) return sendSuccess(res, { data: [], message: 'لا توجد نتائج' });
 
   const rx = new RegExp(arabicLooseRegex(q), 'i');
-  const filter = { academyId, isActive: true, $or: [{ fullName: rx }, { playerCode: rx }] };
+  const filter = { academyId, isActive: true, $or: [{ fullName: rx }, { playerCode: rx }], ...scopeFilter(req) };
   if (req.query.sport && req.query.sport.trim()) filter.sport = req.query.sport.trim();
   const players = await Player.find(filter)
     .select('fullName playerCode sport image_url')
@@ -644,7 +661,8 @@ const getAttendanceRoster = async (req, res, next) => {
   const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || ''))
     ? String(req.query.date) : serverDateStr();
 
-  const playerFilter = { academyId, isActive: true };
+  const branchScope = scopeFilter(req);
+  const playerFilter = { academyId, isActive: true, ...branchScope };
   const groupId = String(req.query.groupId || '').trim();
   if (groupId === 'none') playerFilter.groupId = null;
   else if (groupId) {
@@ -671,7 +689,7 @@ const getAttendanceRoster = async (req, res, next) => {
         { $project: { 'sub.endDate': 1, 'sub.exhaustedAt': 1, 'sub.freezes': 1 } },
       ])
       : [],
-    Group.find({ academyId }).select('name order').sort({ order: 1, name: 1 }).lean(),
+    Group.find({ academyId, ...branchScope }).select('name order').sort({ order: 1, name: 1 }).lean(),
   ]);
 
   const latestSubs = {};
@@ -695,7 +713,7 @@ const getPlayerAttendanceSummary = async (req, res, next) => {
     return next(new AppError('معرّف اللاعب غير صحيح', 400));
   }
   const player = await Player.findById(req.params.id)
-    .select('fullName playerCode sport image_url attendanceDays academyId');
+    .select('fullName playerCode sport image_url attendanceDays academyId branchId');
   if (!player) return next(new AppError('اللاعب غير موجود', 404));
   if (
     req.user.role !== 'super_admin' &&
@@ -703,6 +721,7 @@ const getPlayerAttendanceSummary = async (req, res, next) => {
   ) {
     return next(new AppError('ليس لديك صلاحية لعرض هذا اللاعب', 403));
   }
+  assertRecordBranch(req, player, { message: 'هذا اللاعب تابع لفرع ليس لديك صلاحية عليه' });
   const sub = await latestSubscriptionOf(player._id);
   return sendSuccess(res, {
     data: {
@@ -724,6 +743,7 @@ const deleteAttendance = async (req, res, next) => {
   ) {
     return next(new AppError('ليس لديك صلاحية لحذف هذا السجل', 403));
   }
+  assertRecordBranch(req, record);
 
   await record.deleteOne();
   await refreshPlayerQuotas(record.playerId);

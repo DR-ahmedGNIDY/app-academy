@@ -7,6 +7,7 @@ const Payroll = require('../models/payroll.model');
 const SalaryAdvance = require('../models/salaryAdvance.model');
 const AppError = require('../utils/AppError');
 const { sendSuccess } = require('../utils/apiResponse');
+const { scopeFilter } = require('../utils/branchScope');
 const { matchRevenueTotal } = require('../utils/matchRevenue');
 const { unwindPaymentsStages, round2 } = require('../utils/subscriptionPayments');
 const {
@@ -33,8 +34,10 @@ function resolveAcademyId(req) {
 const sumRows = (rows) => round2((rows || []).reduce((s, r) => s + (Number(r.total) || 0), 0));
 
 /** كل أرقام فترة واحدة. */
-async function periodFigures(academyId, range, { detailed = false } = {}) {
-  const acad = { academyId };
+// branchScope: فلتر الفرع (المختار أو فروع الموظف). كل سجل محسوب على فرعه؛ المصروف
+// العام والمباراة العامة (من غير فرع) بيدخلوا في "كل الفروع" بس.
+async function periodFigures(academyId, range, { detailed = false, branchScope = {} } = {}) {
+  const acad = { academyId, ...branchScope };
   const between = { $gte: range.from, $lte: range.to };
 
   const [subsByMethod, matches, storeRows, expenseRows, payrollPaidRows, payrollPendingRows, advanceRows] =
@@ -106,11 +109,11 @@ async function periodFigures(academyId, range, { detailed = false } = {}) {
 }
 
 /** سلسلة آخر 12 شهر (إيرادات/تكاليف/ربح) تنتهي بشهر نهاية الفترة. */
-async function monthlySeries(academyId, range) {
+async function monthlySeries(academyId, range, branchScope = {}) {
   const keys = monthKeys(range.toStr, 12);
   const start = windowStart(keys);
   const between = { $gte: start, $lte: range.to };
-  const acad = { academyId };
+  const acad = { academyId, ...branchScope };
 
   const [subs, matches, store, expenses, payroll, advances] = await Promise.all([
     Subscription.aggregate([
@@ -162,10 +165,11 @@ const getProfitLoss = async (req, res, next) => {
   const prev = previousRange(range);
 
   const academyOid = new mongoose.Types.ObjectId(academyId);
+  const branchScope = scopeFilter(req);
   const [current, previous, monthly] = await Promise.all([
-    periodFigures(academyOid, range, { detailed: true }),
-    periodFigures(academyOid, prev),
-    monthlySeries(academyOid, range),
+    periodFigures(academyOid, range, { detailed: true, branchScope }),
+    periodFigures(academyOid, prev, { branchScope }),
+    monthlySeries(academyOid, range, branchScope),
   ]);
 
   const warnings = [];

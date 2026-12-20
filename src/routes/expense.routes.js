@@ -1,4 +1,5 @@
 const express = require('express');
+const AppError = require('../utils/AppError');
 const { body, query } = require('express-validator');
 const {
   getExpenses,
@@ -19,15 +20,24 @@ router.use(protect);
 
 // GET /expenses (قراءة فقط) — للمشرف الذي يملك التقارير + الإيرادات معاً (تقرير
 // المصروفات). الـ controller يقيّد بأكاديمية المستخدم. باقي المسارات للمدير فقط.
+// أو لمدير الفرع اللي معاه manage_expenses (بيشوف مصروفات فروعه بس).
+const canReadExpenseList = (req, res, next) => {
+  const perms = req.user.permissions || [];
+  if (req.user.role === 'academy_admin' || perms.includes('manage_expenses') ||
+      (perms.includes('view_reports') && perms.includes('view_dashboard_revenue'))) {
+    return next();
+  }
+  return next(new AppError('ليس لديك صلاحية لتنفيذ هذا الإجراء', 403));
+};
 router.get(
   '/',
   restrictTo('academy_admin', 'admin'),
-  requirePermission('view_reports'),
-  requirePermission('view_dashboard_revenue'),
+  canReadExpenseList,
   (req, res, next) => getExpenses(req, res, next)
 );
 
-router.use(restrictTo('academy_admin'));
+router.use(restrictTo('academy_admin', 'admin'));
+router.use(requirePermission('manage_expenses'));
 // حارس اشتراك المنصة: يمنع الكتابة عند انتهاء/تعليق الاشتراك (لا يمسّ GET).
 router.use(blockIfNotWritable);
 

@@ -1,6 +1,10 @@
 const Notification = require('../models/notification.model');
 const AppError = require('../utils/AppError');
 const { sendSuccess } = require('../utils/apiResponse');
+const { scopeFilter, canSeeRecordBranch } = require('../utils/branchScope');
+
+// الفروع (جهة الأكاديمية): موظف الفرع بيشوف إشعارات فروعه + الإشعارات العامة (من غير فرع).
+const academyBranchFilter = (req) => scopeFilter(req, { includeGeneral: true });
 
 // أنواع إشعارات لا تُعرض في مركز الإشعارات، حسب المستلم.
 // - اللاعب: رسائل الأكاديمية تظهر في شاشة المحادثة وعدّادها، لا هنا.
@@ -15,8 +19,8 @@ const centerFilter = (recipientType, recipientId) => {
 };
 
 // جلب قائمة إشعارات + عدد غير المقروء لمستلم مُحدَّد.
-const listFor = async (recipientType, recipientId, res) => {
-  const base = centerFilter(recipientType, recipientId);
+const listFor = async (recipientType, recipientId, res, extra = {}) => {
+  const base = { ...centerFilter(recipientType, recipientId), ...extra };
   const [items, unread] = await Promise.all([
     Notification.find(base).sort({ createdAt: -1 }).limit(50),
     Notification.countDocuments({ ...base, isRead: false }),
@@ -27,10 +31,13 @@ const listFor = async (recipientType, recipientId, res) => {
   });
 };
 
-const markOneRead = async (recipientType, recipientId, id, res, next) => {
+const markOneRead = async (recipientType, recipientId, id, res, next, user = null) => {
   const notif = await Notification.findById(id);
   if (!notif) return next(new AppError('الإشعار غير موجود', 404));
   if (notif.recipientType !== recipientType || notif.recipientId.toString() !== recipientId.toString()) {
+    return next(new AppError('ليس لديك صلاحية لهذا الإشعار', 403));
+  }
+  if (user && !canSeeRecordBranch(user, notif.branchId, { includeGeneral: true })) {
     return next(new AppError('ليس لديك صلاحية لهذا الإشعار', 403));
   }
   if (!notif.isRead) {
@@ -40,11 +47,11 @@ const markOneRead = async (recipientType, recipientId, id, res, next) => {
   return sendSuccess(res, { data: notif, message: 'تم تعليم الإشعار كمقروء' });
 };
 
-const markAllRead = async (recipientType, recipientId, res) => {
+const markAllRead = async (recipientType, recipientId, res, extra = {}) => {
   // نقتصر على الإشعارات المعروضة في المركز حتى لا نُعلّم إشعارات الرسائل
   // المخفيّة (NEW_MESSAGE) كمقروءة عبر هذا الزر.
   await Notification.updateMany(
-    { ...centerFilter(recipientType, recipientId), isRead: false },
+    { ...centerFilter(recipientType, recipientId), ...extra, isRead: false },
     { $set: { isRead: true } }
   );
   return sendSuccess(res, { message: 'تم تعليم كل الإشعارات كمقروءة' });
@@ -54,17 +61,17 @@ const markAllRead = async (recipientType, recipientId, res) => {
 const getAcademyNotifications = async (req, res, next) => {
   const academyId = req.user.academyId;
   if (!academyId) return next(new AppError('معرّف الأكاديمية مطلوب', 400));
-  return listFor('academy', academyId, res);
+  return listFor('academy', academyId, res, academyBranchFilter(req));
 };
 
 const markAcademyNotificationRead = async (req, res, next) => {
   if (!req.user.academyId) return next(new AppError('معرّف الأكاديمية مطلوب', 400));
-  return markOneRead('academy', req.user.academyId, req.params.id, res, next);
+  return markOneRead('academy', req.user.academyId, req.params.id, res, next, req.user);
 };
 
 const markAllAcademyRead = async (req, res, next) => {
   if (!req.user.academyId) return next(new AppError('معرّف الأكاديمية مطلوب', 400));
-  return markAllRead('academy', req.user.academyId, res);
+  return markAllRead('academy', req.user.academyId, res, academyBranchFilter(req));
 };
 
 // ─────────────── جهة اللاعب (recipientId = playerId) ───────────────

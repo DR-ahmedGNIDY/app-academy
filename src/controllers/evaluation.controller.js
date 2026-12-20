@@ -7,6 +7,9 @@ const { logActivity } = require('../utils/activityLogger');
 const { notify } = require('../utils/notificationService');
 const { MAX_ACADEMY_EVALUATIONS_LIMIT, evaluationDateRange } = require('../utils/evaluationQuery');
 const Academy = require('../models/academy.model');
+const { scopeFilter, assertRecordBranch, assertRecordOrPlayerBranch } = require('../utils/branchScope');
+
+const PLAYER_OTHER_BRANCH = 'هذا اللاعب تابع لفرع ليس لديك صلاحية عليه';
 const {
   activeCriteria, updateCriteria, resolveScores, LEGACY_KEYS, MIN_SCORE, MAX_SCORE,
 } = require('../utils/evaluationCriteria');
@@ -42,6 +45,7 @@ const createEvaluation = async (req, res, next) => {
   // Verify player belongs to this academy
   const player = await verifyPlayerAcademy(playerId, academyId, next);
   if (!player) return;
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   // الدرجات حسب بنود الأكاديمية (أو الحقول الخمسة من نسخ التطبيق القديمة).
   const academy = await Academy.findById(academyId).select('evaluationCriteria').lean();
@@ -91,6 +95,7 @@ const getEvaluationsByPlayer = async (req, res, next) => {
       player.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('هذا اللاعب لا ينتمي إلى أكاديميتك', 403));
   }
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   // Scope filter by both playerId and academyId for strict isolation
   const filter = { playerId, academyId: player.academyId };
@@ -124,6 +129,7 @@ const getLatestEvaluation = async (req, res, next) => {
       player.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('هذا اللاعب لا ينتمي إلى أكاديميتك', 403));
   }
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   const evaluation = await Evaluation.findOne({ playerId, academyId: player.academyId })
     .sort({ evaluationDate: -1 })
@@ -150,6 +156,7 @@ const getEvaluationById = async (req, res, next) => {
       evaluation.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('ليس لديك صلاحية للوصول إلى هذا التقييم', 403));
   }
+  await assertRecordOrPlayerBranch(req, evaluation);
 
   return sendSuccess(res, { data: evaluation, message: 'تم جلب التقييم بنجاح' });
 };
@@ -164,6 +171,7 @@ const updateEvaluation = async (req, res, next) => {
       evaluation.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('ليس لديك صلاحية لتعديل هذا التقييم', 403));
   }
+  await assertRecordOrPlayerBranch(req, evaluation);
 
   for (const field of ['notes', 'evaluationDate']) {
     if (req.body[field] !== undefined) evaluation[field] = req.body[field];
@@ -213,6 +221,7 @@ const deleteEvaluation = async (req, res, next) => {
       evaluation.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('ليس لديك صلاحية لحذف هذا التقييم', 403));
   }
+  await assertRecordOrPlayerBranch(req, evaluation);
 
   await Evaluation.findByIdAndDelete(req.params.id);
 
@@ -243,7 +252,7 @@ const getEvaluationsByAcademy = async (req, res, next) => {
   // المُسجَّل بتاريخ سابق في فترته الصحيحة.
   const dateFilter = evaluationDateRange(req.query.startDate, req.query.endDate);
 
-  const query = { academyId };
+  const query = { academyId, ...scopeFilter(req) };
   if (dateFilter) query.evaluationDate = dateFilter;
 
   const [evaluations, total] = await Promise.all([

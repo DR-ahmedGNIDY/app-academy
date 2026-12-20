@@ -5,6 +5,7 @@ const { sendSuccess } = require('../utils/apiResponse');
 const logger = require('../utils/logger');
 const { newJoinCode } = require('../utils/registrationForm');
 const { createPlayer } = require('./player.controller');
+const { scopeFilter, accessFilter } = require('../utils/branchScope');
 
 /** القاعدة الموحّدة: super_admin يمرّر academyId؛ غيره مُقيَّد بأكاديميته. */
 function resolveAcademyId(req) {
@@ -43,7 +44,7 @@ const getSettings = async (req, res, next) => {
   if (!academyId) return next(new AppError('معرّف الأكاديمية مطلوب', 400));
   const academy = await Academy.findById(academyId).select('sports onlineRegistration');
   if (!academy) return next(new AppError('الأكاديمية غير موجودة', 404));
-  const pendingCount = await RegistrationRequest.countDocuments({ academyId, status: 'pending' });
+  const pendingCount = await RegistrationRequest.countDocuments({ academyId, status: 'pending', ...scopeFilter(req) });
   return sendSuccess(res, { data: settingsPayload(req, academy, pendingCount), message: 'إعدادات التسجيل الأونلاين' });
 };
 
@@ -69,7 +70,7 @@ const updateSettings = async (req, res, next) => {
   academy.onlineRegistration = reg;
   await academy.save();
 
-  const pendingCount = await RegistrationRequest.countDocuments({ academyId, status: 'pending' });
+  const pendingCount = await RegistrationRequest.countDocuments({ academyId, status: 'pending', ...scopeFilter(req) });
   return sendSuccess(res, { data: settingsPayload(req, academy, pendingCount), message: 'تم حفظ إعدادات التسجيل الأونلاين' });
 };
 
@@ -78,10 +79,12 @@ const listRequests = async (req, res, next) => {
   const academyId = resolveAcademyId(req);
   if (!academyId) return next(new AppError('معرّف الأكاديمية مطلوب', 400));
   const status = ['pending', 'accepted', 'rejected'].includes(req.query.status) ? req.query.status : 'pending';
+  // طلبات الفرع المختار / فروع الموظف (الطلب بيتسجّل على الفرع اللي ولي الأمر اختاره).
+  const branchScope = scopeFilter(req);
   const [items, counts] = await Promise.all([
-    RegistrationRequest.find({ academyId, status }).sort({ created_at: -1 }).limit(300),
+    RegistrationRequest.find({ academyId, status, ...branchScope }).sort({ created_at: -1 }).limit(300),
     RegistrationRequest.aggregate([
-      { $match: { academyId: new (require('mongoose').Types.ObjectId)(academyId) } },
+      { $match: { academyId: new (require('mongoose').Types.ObjectId)(academyId), ...branchScope } },
       { $group: { _id: '$status', n: { $sum: 1 } } },
     ]),
   ]);
@@ -99,13 +102,15 @@ const listRequests = async (req, res, next) => {
 async function claimRequest(req, next) {
   const academyId = resolveAcademyId(req);
   if (!academyId) { next(new AppError('معرّف الأكاديمية مطلوب', 400)); return null; }
+  // موظف الفرع يقبل/يرفض طلبات فروعه بس (طلب فرع تاني = غير موجود بالنسبة له).
+  const branchAccess = accessFilter(req.user);
   const claimed = await RegistrationRequest.findOneAndUpdate(
-    { _id: req.params.id, academyId, status: 'pending' },
+    { _id: req.params.id, academyId, status: 'pending', ...branchAccess },
     { $set: { status: 'processing' } },
     { new: true }
   );
   if (!claimed) {
-    const exists = await RegistrationRequest.exists({ _id: req.params.id, academyId });
+    const exists = await RegistrationRequest.exists({ _id: req.params.id, academyId, ...branchAccess });
     next(new AppError(exists ? 'الطلب تمت معالجته بالفعل' : 'الطلب غير موجود', exists ? 409 : 404));
     return null;
   }
@@ -135,6 +140,8 @@ const acceptRequest = async (req, res, next) => {
     ...(request.notes ? { notes: request.notes } : {}),
     ...(request.sport ? { sport: request.sport } : {}),
     ...(groupId ? { groupId } : {}),
+    // اللاعب بيتضاف في فرع الطلب (المجموعة المختارة لازم تكون من نفس الفرع).
+    ...(request.branchId ? { branchId: request.branchId.toString() } : {}),
     ...(req.user.role === 'super_admin' ? { academyId: request.academyId.toString() } : {}),
   };
 

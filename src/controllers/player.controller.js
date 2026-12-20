@@ -10,6 +10,12 @@ const { logActivity } = require('../utils/activityLogger');
 const { generateStrongPassword } = require('../utils/generatePassword');
 const AcademySubscription = require('../models/academySubscription.model');
 const escapeRegex = require('../utils/escapeRegex');
+const {
+  scopeFilter, assertRecordBranch, resolveWriteBranch, applyWriteBranch,
+} = require('../utils/branchScope');
+
+// رسالة موحّدة لما الموظف يحاول يوصل للاعب في فرع مش من فروعه.
+const PLAYER_OTHER_BRANCH = 'هذا اللاعب تابع لفرع ليس لديك صلاحية عليه';
 
 // إشارة داخلية: تخطّي إنشاء حساب اللاعب لأن بوابة اللاعب غير مفعّلة.
 class PortalDisabledSkip extends Error {}
@@ -149,6 +155,9 @@ const getPlayers = async (req, res, next) => {
     }
   }
 
+  // الفرع: الفرع المختار (?branchId=) أو فروع الموظف المقصور.
+  Object.assign(filter, scopeFilter(req));
+
   const [players, total] = await Promise.all([
     Player.find(filter).sort({ created_at: -1 }).skip(skip).limit(limit),
     Player.countDocuments(filter),
@@ -189,6 +198,7 @@ const searchPlayers = async (req, res, next) => {
     filter.academyId = req.user.academyId;
   }
 
+  Object.assign(filter, scopeFilter(req));
   const players = await Player.find(filter).sort({ created_at: -1 }).limit(50);
 
   return sendSuccess(res, { data: players, message: 'تم البحث بنجاح' });
@@ -203,6 +213,7 @@ const getPlayerById = async (req, res, next) => {
       player.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('ليس لديك صلاحية للوصول إلى هذا اللاعب', 403));
   }
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   return sendSuccess(res, { data: player, message: 'تم جلب بيانات اللاعب بنجاح' });
 };
@@ -265,12 +276,18 @@ const createPlayer = async (req, res, next) => {
 
   // ── Group assignment ──────────────────────────────────────────────────────
   // المجموعة اختيارية دائماً. إن اختِيرت يتم التحقق من انتمائها للأكاديمية فقط.
+  let group = null;
   if (req.body.groupId) {
-    const group = await validateGroupForPlayer(req.body.groupId, academyId);
+    group = await validateGroupForPlayer(req.body.groupId, academyId);
     playerData.groupId = group._id;
   } else {
     playerData.groupId = null;
   }
+
+  // ── Branch ────────────────────────────────────────────────────────────────
+  // فرع المجموعة لو اختار مجموعة، وإلا الفرع المبعوت/المختار، وإلا فرع الموظف المقصور،
+  // وإلا الفرع الرئيسي (الـ plugin). الموظف ما يضيفش لاعب في فرع مش من فروعه.
+  applyWriteBranch(playerData, await resolveWriteBranch(req, academyId, { inherit: group?.branchId }));
 
   // ── Attendance days ───────────────────────────────────────────────────────
   const attendanceDays = parseArrayField(req.body.attendanceDays);
@@ -338,6 +355,7 @@ const updatePlayer = async (req, res, next) => {
       player.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('ليس لديك صلاحية لتعديل هذا اللاعب', 403));
   }
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   // Allowed updatable fields (playerCode is NOT updatable)
   const allowedFields = ['fullName', 'birthDate', 'parentName', 'parentRelationship', 'parentJob', 'parentPhone', 'playerPhone', 'notes'];
@@ -360,13 +378,24 @@ const updatePlayer = async (req, res, next) => {
     if (chosen) player.sport = chosen;
   }
 
-  // Group update
-  if (req.body.groupId !== undefined) {
-    if (!req.body.groupId) {
-      player.groupId = null;
-    } else {
-      const group = await validateGroupForPlayer(req.body.groupId, player.academyId);
-      player.groupId = group._id;
+  // Group / branch update — نقل اللاعب لفرع تاني: تاريخه القديم (اشتراكات وحضور وإيرادات)
+  // بيفضل على الفرع القديم لأن كل سجل شايل فرعه، والجديد بيتسجّل على الفرع الجديد.
+  if (req.body.groupId !== undefined && req.body.groupId) {
+    const group = await validateGroupForPlayer(req.body.groupId, player.academyId);
+    const target = await resolveWriteBranch(req, player.academyId, { inherit: group.branchId, fromQuery: false });
+    player.groupId = group._id;
+    if (target.branchId) player.branchId = target.branchId;
+  } else {
+    if (req.body.groupId !== undefined) player.groupId = null;
+    const bodyBranch = req.body.branchId;
+    if (bodyBranch !== undefined && bodyBranch !== null && bodyBranch !== '' &&
+        String(bodyBranch) !== String(player.branchId)) {
+      const target = await resolveWriteBranch(req, player.academyId, { fromQuery: false });
+      if (target.branchId && target.branchId !== String(player.branchId)) {
+        player.branchId = target.branchId;
+        // المجموعة القديمة تبع الفرع القديم — اللاعب يتنقل من غير مجموعة.
+        if (player.groupId) player.groupId = null;
+      }
     }
   }
 
@@ -406,6 +435,7 @@ const deletePlayer = async (req, res, next) => {
       player.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('ليس لديك صلاحية لحذف هذا اللاعب', 403));
   }
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   player.isActive = false;
   await player.save();
@@ -427,6 +457,7 @@ const deletePlayerImage = async (req, res, next) => {
       player.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('ليس لديك صلاحية لحذف صورة هذا اللاعب', 403));
   }
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   if (!player.image_public_id) {
     return next(new AppError('لا توجد صورة لحذفها', 400));
@@ -451,9 +482,12 @@ const changeGroup = async (req, res, next) => {
   }
 
   if (!req.body.groupId) return next(new AppError('المجموعة مطلوبة', 422));
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   const group = await validateGroupForPlayer(req.body.groupId, player.academyId);
+  const target = await resolveWriteBranch(req, player.academyId, { inherit: group.branchId, fromQuery: false });
   player.groupId = group._id;
+  if (target.branchId) player.branchId = target.branchId;
   await player.save();
 
   logger.info(`Player group changed: ${player.playerCode} -> ${group.name}`);

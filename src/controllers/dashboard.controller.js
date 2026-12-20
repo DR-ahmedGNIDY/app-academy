@@ -14,15 +14,19 @@ const Group = require('../models/group.model');
 const Expense = require('../models/expense.model');
 const { sendSuccess } = require('../utils/apiResponse');
 const AppError = require('../utils/AppError');
+const { scopeFilter } = require('../utils/branchScope');
 
 // Helper: build academy match stage
+// الفرع (المرحلة 2): الفرع المختار (?branchId=) أو فروع الموظف المقصور. كل الجداول
+// اللي هنا (لاعبين، اشتراكات، تقييمات، مجموعات، مصروفات، نشاط، مباريات) فيها branchId.
+// المصروف العام (من غير فرع) بيظهر في "كل الفروع" بس.
 const buildAcademyMatch = (req) => {
   const isSuperAdmin = req.user.role === 'super_admin';
   if (isSuperAdmin && req.query.academyId) {
-    return { academyId: new mongoose.Types.ObjectId(req.query.academyId) };
+    return { academyId: new mongoose.Types.ObjectId(req.query.academyId), ...scopeFilter(req) };
   }
   if (!isSuperAdmin) {
-    return { academyId: req.user.academyId };
+    return { academyId: req.user.academyId, ...scopeFilter(req) };
   }
   return {}; // super_admin with no filter: all academies
 };

@@ -21,6 +21,7 @@ const Counter = require('../models/counter.model');
 const Group = require('../models/group.model');
 const { resolveDiscount, suggestAmount } = require('../utils/subscriptionDiscount');
 const Academy = require('../models/academy.model');
+const { scopeFilter, canSeeRecordBranch, assertRecordBranch } = require('../utils/branchScope');
 const { cloudinary } = require('../config/cloudinary');
 const {
   SHARE_TTL_MS,
@@ -103,6 +104,21 @@ function recorderOf(req) {
   return { recordedBy: req.user?._id ?? null, recordedByName: req.user?.name ?? '' };
 }
 
+const PLAYER_OTHER_BRANCH = 'هذا اللاعب تابع لفرع ليس لديك صلاحية عليه';
+
+/**
+ * الفرع: الاشتراك يتشاف لو فرعه من فروع المستخدم، أو اللاعب نفسه دلوقتي في فرع من
+ * فروعه (لاعب اتنقل: تاريخه القديم بيفضل على الفرع القديم في التقارير، بس صفحة
+ * اللاعب بتعرض تاريخه كله لمسؤول فرعه الحالي).
+ */
+async function assertSubscriptionBranch(req, subscription) {
+  if (canSeeRecordBranch(req.user, subscription.branchId)) return;
+  const playerId = subscription.playerId?._id || subscription.playerId;
+  const player = playerId ? await Player.findById(playerId).select('branchId').lean() : null;
+  if (player && canSeeRecordBranch(req.user, player.branchId)) return;
+  throw new AppError('هذا الاشتراك تابع لفرع ليس لديك صلاحية عليه', 403);
+}
+
 /** يتحقّق أن الاشتراك يخص أكاديمية المستخدم (super_admin يتجاوز). */
 function canAccessSubscription(req, subscription) {
   return req.user.role === 'super_admin' ||
@@ -154,6 +170,7 @@ const createSubscription = async (req, res, next) => {
   if (player.academyId.toString() !== academyId.toString()) {
     return next(new AppError('اللاعب لا ينتمي إلى هذه الأكاديمية', 403));
   }
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   // Optional warning check for NEW_SUBSCRIPTION: player already has subscriptions
   let warning = null;
@@ -232,6 +249,7 @@ const updateSubscriptionNotes = async (req, res, next) => {
   ) {
     return next(new AppError('ليس لديك صلاحية لتعديل هذا الاشتراك', 403));
   }
+  await assertSubscriptionBranch(req, subscription);
 
   subscription.notes = req.body.notes !== undefined ? req.body.notes : subscription.notes;
   await subscription.save();
@@ -252,6 +270,7 @@ const deleteSubscription = async (req, res, next) => {
   ) {
     return next(new AppError('ليس لديك صلاحية لحذف هذا الاشتراك', 403));
   }
+  await assertSubscriptionBranch(req, subscription);
 
   await Subscription.deleteOne({ _id: subscription._id });
   destroySubscriptionShareImages(subscription); // صور روابط الإيصالات (fire-and-forget)
@@ -284,6 +303,7 @@ const getSubscriptionById = async (req, res, next) => {
   ) {
     return next(new AppError('ليس لديك صلاحية للوصول إلى هذا الاشتراك', 403));
   }
+  await assertSubscriptionBranch(req, subscription);
 
   return sendSuccess(res, { data: subscription, message: 'تم جلب بيانات الاشتراك بنجاح' });
 };
@@ -303,6 +323,7 @@ const getSubscriptionsByPlayer = async (req, res, next) => {
   ) {
     return next(new AppError('ليس لديك صلاحية للوصول إلى اشتراكات هذا اللاعب', 403));
   }
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   const filter = { playerId };
 
@@ -334,6 +355,7 @@ const getSubscriptionDefaults = async (req, res, next) => {
   if (!canAccessSubscription(req, player)) {
     return next(new AppError('ليس لديك صلاحية للوصول إلى اشتراكات هذا اللاعب', 403));
   }
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   const [group, lastSubscription] = await Promise.all([
     player.groupId
@@ -372,7 +394,9 @@ const getSubscriptionsByAcademy = async (req, res, next) => {
   const limit = Math.min(250, Math.max(1, parseInt(req.query.limit) || 20));
   const skip = (page - 1) * limit;
 
-  const filter = { academyId };
+  // الفرع: الاشتراكات المسجّلة على الفرع المختار / فروع الموظف.
+  const branchScope = scopeFilter(req);
+  const filter = { academyId, ...branchScope };
 
   // Type filter
   if (req.query.type && ['NEW_SUBSCRIPTION', 'RENEWAL'].includes(req.query.type)) {
@@ -391,6 +415,7 @@ const getSubscriptionsByAcademy = async (req, res, next) => {
     // تاريخي على حدة.
     const activePlayerIds = await Subscription.distinct('playerId', {
       academyId,
+      ...branchScope,
       endDate: { $gte: new Date() },
       exhaustedAt: null,
     });
@@ -445,8 +470,13 @@ const getAcademyPlayerStatusMap = async (req, res, next) => {
   const mongoose = require('mongoose');
   const now = new Date();
 
+  // الحالة للاعبين اللي في الفرع المختار / فروع الموظف، من كل اشتراكاتهم (حالة اللاعب الحقيقية).
+  const playerScope = scopeFilter(req);
+  const scopedPlayerIds = Object.keys(playerScope).length
+    ? await Player.distinct('_id', { academyId, ...playerScope })
+    : null;
   const rows = await Subscription.aggregate([
-    { $match: { academyId: new mongoose.Types.ObjectId(academyId) } },
+    { $match: { academyId: new mongoose.Types.ObjectId(academyId), ...(scopedPlayerIds ? { playerId: { $in: scopedPlayerIds } } : {}) } },
     { $group: { _id: '$playerId', maxEndDate: { $max: { $ifNull: ['$exhaustedAt', '$endDate'] } } } },
   ]);
 
@@ -470,6 +500,7 @@ const addPayment = async (req, res, next) => {
   if (!canAccessSubscription(req, subscription)) {
     return next(new AppError('ليس لديك صلاحية لتعديل هذا الاشتراك', 403));
   }
+  await assertSubscriptionBranch(req, subscription);
 
   const { remainingAmount, paidAmount } = paymentState(subscription);
   const amount = round2(req.body.amount);
@@ -514,6 +545,7 @@ const deletePayment = async (req, res, next) => {
   if (!canAccessSubscription(req, subscription)) {
     return next(new AppError('ليس لديك صلاحية لتعديل هذا الاشتراك', 403));
   }
+  await assertSubscriptionBranch(req, subscription);
 
   const payment = subscription.payments?.id(req.params.paymentId);
   if (!payment) return next(new AppError('الدفعة غير موجودة', 404));
@@ -546,6 +578,7 @@ const freezeSubscription = async (req, res, next) => {
   if (!canAccessSubscription(req, subscription)) {
     return next(new AppError('ليس لديك صلاحية لتعديل هذا الاشتراك', 403));
   }
+  await assertSubscriptionBranch(req, subscription);
 
   const plan = planFreeze(subscription, {
     days: req.body.days,
@@ -589,6 +622,7 @@ const resumeSubscription = async (req, res, next) => {
   if (!canAccessSubscription(req, subscription)) {
     return next(new AppError('ليس لديك صلاحية لتعديل هذا الاشتراك', 403));
   }
+  await assertSubscriptionBranch(req, subscription);
   const result = await applyResume(subscription);
   if (result.error) return next(new AppError(result.error, 400));
 
@@ -625,6 +659,7 @@ const getPaymentReceipt = async (req, res, next) => {
   if (!canAccessSubscription(req, subscription)) {
     return next(new AppError('ليس لديك صلاحية للوصول إلى هذا الاشتراك', 403));
   }
+  await assertSubscriptionBranch(req, subscription);
 
   await ensureReceiptNumbers(subscription);
   const payment = req.params.paymentId === 'legacy'
@@ -654,6 +689,7 @@ const shareReceiptImage = async (req, res, next) => {
   if (!canAccessSubscription(req, subscription)) {
     return next(new AppError('ليس لديك صلاحية للوصول إلى هذا الاشتراك', 403));
   }
+  await assertSubscriptionBranch(req, subscription);
 
   await ensureReceiptNumbers(subscription);
   const payment = req.params.paymentId === 'legacy'
@@ -719,6 +755,7 @@ const getAcademyDebts = async (req, res, next) => {
   // paidAmount موجود فقط للاشتراكات الجديدة؛ القديم مدفوع بالكامل فلا يدخل هنا.
   const subs = await Subscription.find({
     academyId,
+    ...scopeFilter(req),
     paidAmount: { $ne: null },
     $expr: { $gt: ['$amount', '$paidAmount'] },
   })
@@ -765,8 +802,10 @@ const getRevenueSummary = async (req, res, next) => {
   const mongoose = require('mongoose');
   const academyObjectId = new mongoose.Types.ObjectId(academyId);
 
+  // الإيراد على الفرع اللي اتسجّل فيه الاشتراك (لاعب اتنقل: القديم بيفضل على فرعه القديم).
+  const branchScope = scopeFilter(req);
   const [summary] = await Subscription.aggregate([
-    { $match: { academyId: academyObjectId } },
+    { $match: { academyId: academyObjectId, ...branchScope } },
     {
       $facet: {
         // الإيراد = المُحصَّل فعلاً بتاريخ الدفع (القديم = كامل المبلغ يوم الإنشاء).
@@ -800,8 +839,8 @@ const getRevenueSummary = async (req, res, next) => {
   // اشتراكات المباريات المضافة للإيرادات.
   const { matchRevenueTotal } = require('../utils/matchRevenue');
   const [matchRevTotal, matchRevMonth] = await Promise.all([
-    matchRevenueTotal({ academyMatch: { academyId: academyObjectId } }),
-    matchRevenueTotal({ academyMatch: { academyId: academyObjectId }, from: startOfMonth, to: endOfMonth }),
+    matchRevenueTotal({ academyMatch: { academyId: academyObjectId, ...branchScope } }),
+    matchRevenueTotal({ academyMatch: { academyId: academyObjectId, ...branchScope }, from: startOfMonth, to: endOfMonth }),
   ]);
 
   const result = {

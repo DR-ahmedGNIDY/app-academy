@@ -3,6 +3,7 @@ const Attendance = require('../models/attendance.model');
 const TrainingRating = require('../models/trainingRating.model');
 const AppError = require('../utils/AppError');
 const { sendSuccess } = require('../utils/apiResponse');
+const { scopeFilter } = require('../utils/branchScope');
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -82,8 +83,9 @@ const getAcademyRatings = async (req, res, next) => {
   const academyObjectId = new mongoose.Types.ObjectId(academyId.toString());
   const days = Math.min(90, Math.max(1, parseInt(req.query.days, 10) || 30));
 
+  const branchScope = scopeFilter(req);
   const summary = await TrainingRating.aggregate([
-    { $match: { academyId: academyObjectId } },
+    { $match: { academyId: academyObjectId, ...branchScope } },
     { $group: { _id: '$date', average: { $avg: '$stars' }, count: { $sum: 1 } } },
     { $sort: { _id: -1 } },
     { $limit: days },
@@ -97,7 +99,7 @@ const getAcademyRatings = async (req, res, next) => {
   const date = req.query.date && YMD.test(req.query.date)
     ? req.query.date
     : (daysList[0] ? daysList[0].date : ymd(new Date()));
-  const ratings = await TrainingRating.find({ academyId: academyObjectId, date })
+  const ratings = await TrainingRating.find({ academyId: academyObjectId, date, ...branchScope })
     .populate('playerId', 'fullName playerCode image_url')
     .sort({ created_at: -1 })
     .lean();

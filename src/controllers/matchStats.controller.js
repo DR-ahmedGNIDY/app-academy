@@ -13,6 +13,11 @@ const {
   sanitizeRating,
   summarizePlayerStats,
 } = require('../utils/matchStatsCatalog');
+const {
+  scopeFilter, assertRecordBranch, accessFilter,
+} = require('../utils/branchScope');
+
+const MATCH_OTHER_BRANCH = 'هذه المباراة تابعة لفرع ليس لديك صلاحية عليه';
 
 const isSuper = (req) => req.user?.role === 'super_admin';
 const sameAcademy = (req, academyId) => isSuper(req) || String(academyId) === String(req.user?.academyId);
@@ -56,10 +61,11 @@ const getTemplates = async (req, res) => {
 };
 
 /** بيانات شاشة إحصائيات مباراة: القالب + كل لاعبي المباراة + إحصائياتهم. */
-async function matchStatsPayload(match) {
+// playerScope: موظف الفرع بيشوف/يسجّل إحصائيات لاعبين فروعه بس (مهم في المباراة العامة).
+async function matchStatsPayload(match, playerScope = {}) {
   const template = templateForSport(await effectiveMatchSport(match));
   const [players, stats] = await Promise.all([
-    Player.find({ _id: { $in: match.playerIds } }).select('fullName playerCode image_url').lean(),
+    Player.find({ _id: { $in: match.playerIds }, ...playerScope }).select('fullName playerCode image_url').lean(),
     MatchStat.find({ matchId: match._id }).lean(),
   ]);
   const byPlayer = Object.fromEntries(stats.map((s) => [String(s.playerId), s]));
@@ -95,7 +101,8 @@ const getMatchStats = async (req, res, next) => {
   const match = await Match.findById(req.params.matchId);
   if (!match) return next(new AppError('المباراة غير موجودة', 404));
   if (!sameAcademy(req, match.academyId)) return next(new AppError('ليس لديك صلاحية للوصول إلى هذه المباراة', 403));
-  return sendSuccess(res, { data: await matchStatsPayload(match), message: 'إحصائيات المباراة' });
+  assertRecordBranch(req, match, { message: MATCH_OTHER_BRANCH, includeGeneral: true });
+  return sendSuccess(res, { data: await matchStatsPayload(match, accessFilter(req.user)), message: 'إحصائيات المباراة' });
 };
 
 // ─── PUT /match-stats/match/:matchId ─────────────────────────────────────────
@@ -104,6 +111,7 @@ const saveMatchStats = async (req, res, next) => {
   const match = await Match.findById(req.params.matchId);
   if (!match) return next(new AppError('المباراة غير موجودة', 404));
   if (!sameAcademy(req, match.academyId)) return next(new AppError('ليس لديك صلاحية لتعديل هذه المباراة', 403));
+  assertRecordBranch(req, match, { message: MATCH_OTHER_BRANCH, includeGeneral: true });
 
   const score = (v) => {
     if (v === undefined) return undefined;
@@ -118,7 +126,12 @@ const saveMatchStats = async (req, res, next) => {
   if (theirs !== undefined) match.theirScore = theirs;
 
   const template = templateForSport(await effectiveMatchSport(match));
-  const inMatch = new Set(match.playerIds.map(String));
+  // لاعبين المباراة اللي المستخدم يقدر يسجّل لهم (فروعه) + فرع كل لاعب: bulkWrite بيعدّي
+  // الـ plugin، فالفرع بيتحط هنا صراحةً لما السجل يتعمل لأول مرة.
+  const playerScope = accessFilter(req.user);
+  const scopedPlayers = await Player.find({ _id: { $in: match.playerIds }, ...playerScope }).select('branchId').lean();
+  const branchOf = Object.fromEntries(scopedPlayers.map((pl) => [String(pl._id), pl.branchId || null]));
+  const inMatch = new Set(scopedPlayers.map((pl) => String(pl._id)));
   const rows = Array.isArray(req.body.rows) ? req.body.rows : [];
   let mvpTaken = false;
   const ops = [];
@@ -143,6 +156,7 @@ const saveMatchStats = async (req, res, next) => {
             academyId: match.academyId, sport: template.sport, templateKey: template.key,
             matchDate: match.date || null, stats, rating, mvp, notes,
           },
+          $setOnInsert: { branchId: branchOf[pid] },
         },
         upsert: true,
       },
@@ -156,7 +170,7 @@ const saveMatchStats = async (req, res, next) => {
   if (ops.length) await MatchStat.bulkWrite(ops, { ordered: true });
   match.statsRecordedAt = new Date();
   await match.save();
-  return sendSuccess(res, { data: await matchStatsPayload(match), message: 'تم حفظ إحصائيات المباراة' });
+  return sendSuccess(res, { data: await matchStatsPayload(match, playerScope), message: 'تم حفظ إحصائيات المباراة' });
 };
 
 /** ملخص موسم لاعب + آخر مبارياته + أفضل مباراة. */
@@ -186,14 +200,16 @@ async function playerStatsPayload(player) {
 
 // ─── GET /match-stats/player/:playerId ───────────────────────────────────────
 const getPlayerStats = async (req, res, next) => {
-  const player = await Player.findById(req.params.playerId).select('fullName sport academyId');
+  const player = await Player.findById(req.params.playerId).select('fullName sport academyId branchId');
   if (!player) return next(new AppError('اللاعب غير موجود', 404));
   if (!sameAcademy(req, player.academyId)) return next(new AppError('ليس لديك صلاحية للوصول إلى هذا اللاعب', 403));
+  assertRecordBranch(req, player, { message: 'هذا اللاعب تابع لفرع ليس لديك صلاحية عليه' });
   return sendSuccess(res, { data: await playerStatsPayload(player), message: 'إحصائيات اللاعب' });
 };
 
 /** ترتيب الأكاديمية لرياضة وحقل (أعلى 10). */
-async function leaderboardPayload(academyId, sport, fieldKey) {
+// branchMatch: ترتيب الفرع المختار / فروع الموظف (بوابة اللاعب: الأكاديمية كلها).
+async function leaderboardPayload(academyId, sport, fieldKey, branchMatch = {}) {
   const template = templateForSport(sport);
   const leaderFields = template.fields.filter((f) => f.leader);
   const field = fieldKey === 'rating'
@@ -206,7 +222,7 @@ async function leaderboardPayload(academyId, sport, fieldKey) {
   else valueExpr = { $sum: { $ifNull: [path, 0] } };
 
   const rows = await MatchStat.aggregate([
-    { $match: { academyId: new mongoose.Types.ObjectId(String(academyId)), templateKey: template.key, sport: template.sport } },
+    { $match: { academyId: new mongoose.Types.ObjectId(String(academyId)), templateKey: template.key, sport: template.sport, ...branchMatch } },
     { $group: { _id: '$playerId', value: valueExpr, matches: { $sum: 1 } } },
     { $match: { value: { $ne: null, $gt: 0 } } },
     { $sort: { value: -1, matches: 1 } },
@@ -231,7 +247,7 @@ const getLeaderboard = async (req, res, next) => {
   const academyId = resolveAcademyId(req);
   if (!academyId) return next(new AppError('معرّف الأكاديمية مطلوب', 400));
   const sport = req.query.sport || (await academyDefaultSport(academyId)) || FALLBACK_SPORT;
-  return sendSuccess(res, { data: await leaderboardPayload(academyId, sport, req.query.field), message: 'ترتيب الأكاديمية' });
+  return sendSuccess(res, { data: await leaderboardPayload(academyId, sport, req.query.field, scopeFilter(req)), message: 'ترتيب الأكاديمية' });
 };
 
 // ─── بوابة اللاعب: GET /player/stats , GET /player/leaderboard ──────────────

@@ -7,6 +7,9 @@ const AppError = require('../utils/AppError');
 const { sendSuccess } = require('../utils/apiResponse');
 const { logActivity } = require('../utils/activityLogger');
 const { normalizeAdvance, planDeductions, advanceState, round2 } = require('../utils/salaryAdvances');
+const { scopeFilter, assertRecordBranch } = require('../utils/branchScope');
+
+const STAFF_OTHER_BRANCH = 'هذا الموظف تابع لفرع ليس لديك صلاحية عليه';
 
 const computeNetSalary = ({ baseSalary, monthlyAttendanceTarget, presentCount, deductionType, deductionValue }) => {
   const absentCount = Math.max(monthlyAttendanceTarget - presentCount, 0);
@@ -128,7 +131,8 @@ const generatePayroll = async (req, res, next) => {
     return next(new AppError('الشهر مطلوب بصيغة YYYY-MM', 400));
   }
 
-  const staffFilter = { academyId: req.user.academyId, isActive: true };
+  // موظفين الفرع المختار / فروع المدير المقصور بس. المرتب بيتسجّل على فرع الموظف.
+  const staffFilter = { academyId: req.user.academyId, isActive: true, ...scopeFilter(req) };
   if (staffId) staffFilter._id = staffId;
 
   const staffList = await Staff.find(staffFilter);
@@ -158,7 +162,7 @@ const generatePayroll = async (req, res, next) => {
 
 // ─── GET /payroll ────────────────────────────────────────────────────────────
 const getPayrollList = async (req, res, next) => {
-  const filter = { academyId: req.user.academyId };
+  const filter = { academyId: req.user.academyId, ...scopeFilter(req) };
   if (req.query.month) filter.month = req.query.month;
   if (req.query.staffId) filter.staffId = req.query.staffId;
   if (req.query.status) filter.status = req.query.status;
@@ -174,7 +178,7 @@ const getPayrollReport = async (req, res, next) => {
     return next(new AppError('الشهر مطلوب بصيغة YYYY-MM', 400));
   }
 
-  const records = await Payroll.find({ academyId: req.user.academyId, month })
+  const records = await Payroll.find({ academyId: req.user.academyId, month, ...scopeFilter(req) })
     .populate('staffId', 'fullName position');
 
   const report = records.map((r) => ({
@@ -208,6 +212,7 @@ const markPaid = async (req, res, next) => {
   if (payroll.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('ليس لديك صلاحية لتعديل هذا السجل', 403));
   }
+  assertRecordBranch(req, payroll);
 
   payroll.status = 'paid';
   payroll.paidAt = new Date();
@@ -233,7 +238,7 @@ async function withAdvanceState(academyId, advances) {
 
 // ─── GET /payroll/advances?staffId=&status= ─────────────────────────────────
 const getAdvances = async (req, res, next) => {
-  const filter = { academyId: req.user.academyId };
+  const filter = { academyId: req.user.academyId, ...scopeFilter(req) };
   if (req.query.staffId) {
     if (!mongoose.Types.ObjectId.isValid(req.query.staffId)) {
       return next(new AppError('معرّف الموظف غير صحيح', 400));
@@ -261,6 +266,7 @@ const createAdvance = async (req, res, next) => {
       staff.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('الموظف غير موجود', 404));
   }
+  assertRecordBranch(req, staff, { message: STAFF_OTHER_BRANCH });
 
   const paidMonths = await Payroll.distinct('month', { staffId: staff._id, status: 'paid' });
   const parsed = normalizeAdvance(req.body, { paidMonths });
@@ -300,6 +306,7 @@ const deleteAdvance = async (req, res, next) => {
   if (advance.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('ليس لديك صلاحية لحذف هذه السلفة', 403));
   }
+  assertRecordBranch(req, advance);
   // سلفة اتخصم منها في راتب مدفوع لا تُحذف (التاريخ المالي ثابت).
   const paidUse = await Payroll.exists({ status: 'paid', 'advanceDeductions.advanceId': advance._id });
   if (paidUse) {

@@ -5,6 +5,11 @@ const { deleteImage } = require('../config/cloudinary');
 const logger = require('../utils/logger');
 const { logActivity } = require('../utils/activityLogger');
 const escapeRegex = require('../utils/escapeRegex');
+const {
+  scopeFilter, assertRecordBranch, resolveWriteBranch, applyWriteBranch,
+} = require('../utils/branchScope');
+
+const STAFF_OTHER_BRANCH = 'هذا الموظف تابع لفرع ليس لديك صلاحية عليه';
 
 const parseArrayField = (raw) => {
   if (raw === undefined || raw === null) return undefined;
@@ -29,7 +34,7 @@ const getStaff = async (req, res, next) => {
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
   const skip = (page - 1) * limit;
 
-  const filter = { academyId: req.user.academyId };
+  const filter = { academyId: req.user.academyId, ...scopeFilter(req) };
 
   if (req.query.showInactive !== 'true') {
     filter.isActive = true;
@@ -55,6 +60,7 @@ const getStaffById = async (req, res, next) => {
   if (staff.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('ليس لديك صلاحية للوصول إلى هذا الموظف', 403));
   }
+  assertRecordBranch(req, staff, { message: STAFF_OTHER_BRANCH });
   return sendSuccess(res, { data: staff, message: 'تم جلب بيانات الموظف بنجاح' });
 };
 
@@ -87,6 +93,9 @@ const createStaff = async (req, res, next) => {
     staffData.photo_public_id = req.file.filename;
   }
 
+  // الفرع الأساسي للموظف (مرتبه بيتحسب عليه): المبعوت/المختار، أو فرع المدير المقصور، أو الرئيسي.
+  applyWriteBranch(staffData, await resolveWriteBranch(req, req.user.academyId));
+
   const staff = await Staff.create(staffData);
 
   logger.info(`Staff created: ${staff.fullName}`);
@@ -103,6 +112,14 @@ const updateStaff = async (req, res, next) => {
   if (!staff) return next(new AppError('الموظف غير موجود', 404));
   if (staff.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('ليس لديك صلاحية لتعديل هذا الموظف', 403));
+  }
+  assertRecordBranch(req, staff, { message: STAFF_OTHER_BRANCH });
+  // نقل الموظف لفرع تاني (الفرع الأساسي). المرتبات القديمة بتفضل على فرعها.
+  const bodyBranch = req.body.branchId;
+  if (bodyBranch !== undefined && bodyBranch !== null && bodyBranch !== '' &&
+      String(bodyBranch) !== String(staff.branchId)) {
+    const target = await resolveWriteBranch(req, staff.academyId, { fromQuery: false });
+    if (target.branchId) staff.branchId = target.branchId;
   }
 
   const allowedFields = [
@@ -141,6 +158,7 @@ const deleteStaff = async (req, res, next) => {
   if (staff.academyId.toString() !== req.user.academyId?.toString()) {
     return next(new AppError('ليس لديك صلاحية لحذف هذا الموظف', 403));
   }
+  assertRecordBranch(req, staff, { message: STAFF_OTHER_BRANCH });
 
   staff.isActive = false;
   await staff.save();

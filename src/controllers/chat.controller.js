@@ -4,6 +4,10 @@ const Player = require('../models/player.model');
 const AppError = require('../utils/AppError');
 const { sendSuccess } = require('../utils/apiResponse');
 const { notify } = require('../utils/notificationService');
+const { scopeFilter, assertRecordBranch } = require('../utils/branchScope');
+
+// الفروع: المحادثة تبع فرع اللاعب الحالي — موظف الفرع بيشوف ويرد على لاعبين فروعه بس.
+const PLAYER_OTHER_BRANCH = 'هذا اللاعب تابع لفرع ليس لديك صلاحية عليه';
 
 // يجد محادثة (أكاديمية، لاعب) أو يُنشئها. محادثة واحدة فريدة لكل زوج.
 const findOrCreateConversation = async (academyId, playerId) => {
@@ -29,7 +33,11 @@ const getAcademyConversations = async (req, res, next) => {
   const academyId = req.user.academyId;
   if (!academyId) return next(new AppError('معرّف الأكاديمية مطلوب', 400));
 
-  const convos = await Conversation.find({ academyId })
+  const playerScope = scopeFilter(req);
+  const scopedPlayerIds = Object.keys(playerScope).length
+    ? await Player.distinct('_id', { academyId, ...playerScope })
+    : null;
+  const convos = await Conversation.find({ academyId, ...(scopedPlayerIds ? { playerId: { $in: scopedPlayerIds } } : {}) })
     .sort({ lastMessageAt: -1, updated_at: -1 })
     .populate('playerId', 'fullName playerCode image_url');
 
@@ -57,11 +65,12 @@ const getAcademyMessages = async (req, res, next) => {
   if (!academyId) return next(new AppError('معرّف الأكاديمية مطلوب', 400));
 
   const { playerId } = req.params;
-  const player = await Player.findById(playerId).select('academyId fullName');
+  const player = await Player.findById(playerId).select('academyId fullName branchId');
   if (!player) return next(new AppError('اللاعب غير موجود', 404));
   if (player.academyId.toString() !== academyId.toString()) {
     return next(new AppError('هذا اللاعب لا ينتمي إلى أكاديميتك', 403));
   }
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   const convo = await findOrCreateConversation(academyId, playerId);
   const messages = await Message.find({ conversationId: convo._id }).sort({ created_at: 1 }).limit(500);
@@ -95,11 +104,12 @@ const academySendMessage = async (req, res, next) => {
   const text = String(req.body.text || '').trim();
   if (!text) return next(new AppError('نص الرسالة مطلوب', 400));
 
-  const player = await Player.findById(playerId).select('academyId fullName');
+  const player = await Player.findById(playerId).select('academyId fullName branchId');
   if (!player) return next(new AppError('اللاعب غير موجود', 404));
   if (player.academyId.toString() !== academyId.toString()) {
     return next(new AppError('هذا اللاعب لا ينتمي إلى أكاديميتك', 403));
   }
+  assertRecordBranch(req, player, { message: PLAYER_OTHER_BRANCH });
 
   const convo = await findOrCreateConversation(academyId, playerId);
   const message = await Message.create({
