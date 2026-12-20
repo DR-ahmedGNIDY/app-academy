@@ -189,6 +189,7 @@ function forbiddenOf(branchId, d, mark) {
     const tA = tokenOf(userA);
     const tB = tokenOf(userB);
     const tAll = tokenOf(userAll);
+    let tAB;
 
     const product = await StoreProduct.create({ academyId: A, name: 'تيشيرت', price: 100, image_url: 'https://x/y.png', image_public_id: 'x/y' });
     const dA = await seedBranch({ academyId: A, branchId: brA._id, mark: 'AAA', owner, n: 1, product });
@@ -462,6 +463,56 @@ function forbiddenOf(branchId, d, mark) {
     check('تسجيل حضور موظف فرعه شغال', r.status === 200 || r.status === 201, { s: r.status, m: r.body?.message });
     r = await api(`/payroll/${dA.payroll._id}/mark-paid`, { method: 'PATCH', token: tA });
     check('تأكيد دفع مرتب موظف فرعه شغال', r.status === 200, { s: r.status, m: r.body?.message });
+
+    // ─── 8) المرحلة 3: حسابات الموظفين + الفروع في التسجيل ────────────────
+    console.log('\n[8] حسابات الموظفين والتسجيل بفروع');
+    const userA2 = await staffUser('a2@iso-test.com', [brA._id]);
+    const userAB = await staffUser('ab@iso-test.com', [brA._id, brB._id]);
+    r = await api(`/users/academy/${acad}`, { token: tA });
+    const seenEmails = (r.body?.data || []).map((u) => u.email).sort();
+    check('موظف A يشوف حسابه + موظفين فرعه بس',
+      r.status === 200 && seenEmails.join() === ['a2@iso-test.com', 'a@iso-test.com'].sort().join(), seenEmails);
+    r = await api(`/users/academy/${acad}`, { token: tAB = tokenOf(userAB) });
+    const seenAB = (r.body?.data || []).map((u) => u.email);
+    check('موظف A+B يشوف موظفين A و B (مش المدير ولا كل الفروع)',
+      ['a@iso-test.com', 'a2@iso-test.com', 'b@iso-test.com', 'ab@iso-test.com'].every((e) => seenAB.includes(e))
+      && !seenAB.includes('owner@iso-test.com') && !seenAB.includes('all@iso-test.com'), seenAB);
+    r = await api(`/users/${userB._id}`, { token: tA });
+    check('موظف A يفتح حساب موظف B → 403', r.status === 403, r.status);
+    r = await api(`/users/${owner._id}`, { token: tA });
+    check('موظف A يفتح حساب المدير → 403', r.status === 403, r.status);
+    r = await api(`/users/${userA2._id}`, { token: tA });
+    check('موظف A يفتح حساب زميله في نفس الفرع → 200', r.status === 200, r.status);
+    r = await api(`/users/academy/${acad}`, { token: tOwner });
+    check('المدير يشوف كل الحسابات', (r.body?.data || []).length === 6, (r.body?.data || []).length);
+    r = await api('/branches?withCounts=true&includeInactive=true', { token: tOwner });
+    const cA = (r.body?.data || []).find((b) => b._id === String(brA._id));
+    check('عدد الموظفين في GET /branches?withCounts', r.status === 200 && typeof cA?.staffCount === 'number' && cA.staffCount >= 1, cA);
+
+    r = await api('/register-academy', {
+      method: 'POST',
+      body: {
+        academyName: 'أكاديمية الفروع', adminName: 'مدير الفروع', phone: '01044443333', email: 'branches.owner@iso-test.com',
+        city: 'الجيزة', sports: [SPORT], password: PASSWORD,
+        branches: [{ name: 'فرع الدقي', address: 'شارع التحرير' }, { name: 'فرع الشيخ زايد', address: 'الحي الأول' }, { name: 'فرع أكتوبر' }],
+      },
+    });
+    const regB = r.body?.data?.branches || [];
+    check('التسجيل بـ 3 فروع → 201 والرد فيه الـ 3 والرئيسي أولهم',
+      r.status === 201 && regB.length === 3 && regB[0].name === 'فرع الدقي' && regB[0].is_main === true
+      && regB[0].address === 'شارع التحرير' && regB[2].name === 'فرع أكتوبر' && regB[2].address === '', { s: r.status, regB, m: r.body?.message });
+    const dbB = await Branch.find({ academyId: r.body?.data?.academy_id }).sort({ order: 1 }).lean();
+    check('… ومتسجّلين في القاعدة بالترتيب وفرع رئيسي واحد',
+      dbB.length === 3 && dbB.filter((b) => b.isMain).length === 1 && dbB.map((b) => b.order).join() === '0,1,2', dbB.map((b) => [b.name, b.order, b.isMain]));
+    r = await api('/register-academy', {
+      method: 'POST',
+      body: {
+        academyName: 'أكاديمية مكررة', adminName: 'مدير', phone: '01044443334', email: 'dup.branches@iso-test.com',
+        city: 'الجيزة', sports: [SPORT], password: PASSWORD, branches: [{ name: 'فرع 1' }, { name: 'فرع 1' }],
+      },
+    });
+    check('فروع بأسماء مكررة في التسجيل → 422 ومفيش أكاديمية اتعملت',
+      r.status === 422 && !(await Academy.exists({ name: 'أكاديمية مكررة' })), { s: r.status, m: r.body?.message });
 
     exitCode = fail === 0 ? 0 : 1;
   } catch (err) {

@@ -6,6 +6,23 @@ const logger = require('../utils/logger');
 const { logActivity } = require('../utils/activityLogger');
 const ADMIN_PERMISSIONS = require('../constants/permissions');
 const Branch = require('../models/branch.model');
+const { getUserBranchAccess } = require('../utils/branchScope');
+
+/**
+ * الموظف المقصور على فروع (admin + selected) بيشوف حسابه، وحسابات الموظفين
+ * المقصورين على فروع جوّه فروعه بس — مش مدير الأكاديمية ولا موظفين "كل الفروع"
+ * ولا موظفين فروع تانية. باقي الأدوار: كل حسابات الأكاديمية زي ما هي.
+ */
+function canSeeUserAccount(requester, target) {
+  if (requester.role !== 'admin') return true;
+  const access = getUserBranchAccess(requester);
+  if (access.all) return true;
+  if (String(target._id) === String(requester._id)) return true;
+  if (target.role !== 'admin' || target.branchAccess !== 'selected') return false;
+  const mine = new Set(access.branchIds.map(String));
+  const theirs = (target.branchIds || []).map(String);
+  return theirs.length > 0 && theirs.every((id) => mine.has(id));
+}
 
 /**
  * فروع الموظف بعد التحقق. academy_admin دايماً كل الفروع.
@@ -392,7 +409,7 @@ const getUsersByAcademy = async (req, res, next) => {
     .sort({ created_at: -1 });
 
   return sendSuccess(res, {
-    data: users,
+    data: users.filter((u) => canSeeUserAccount(req.user, u)),
     message: 'تم جلب المستخدمين بنجاح',
   });
 };
@@ -413,6 +430,9 @@ const getUserById = async (req, res, next) => {
     (req.user.role === 'academy_admin' || req.user.role === 'admin') &&
     user.academyId?._id?.toString() !== req.user.academyId?.toString()
   ) {
+    return next(new AppError('ليس لديك صلاحية للوصول إلى هذا المستخدم', 403));
+  }
+  if (!canSeeUserAccount(req.user, user)) {
     return next(new AppError('ليس لديك صلاحية للوصول إلى هذا المستخدم', 403));
   }
 

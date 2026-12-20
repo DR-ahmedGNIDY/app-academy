@@ -49,11 +49,14 @@ const getBranches = async (req, res) => {
       { $match: { academyId: academyOid, isActive: true } },
       { $group: { _id: '$branchId', count: { $sum: 1 } } },
     ]);
-    const [players, groups] = await Promise.all([countBy(Player), countBy(Group)]);
+    const [players, groups, staff] = await Promise.all([countBy(Player), countBy(Group), countBy(Staff)]);
     const toMap = (rows) => new Map(rows.map((r) => [String(r._id), r.count]));
     const pm = toMap(players);
     const gm = toMap(groups);
-    data = data.map((b) => ({ ...b, playersCount: pm.get(b._id) || 0, groupsCount: gm.get(b._id) || 0 }));
+    const sm = toMap(staff);
+    data = data.map((b) => ({
+      ...b, playersCount: pm.get(b._id) || 0, groupsCount: gm.get(b._id) || 0, staffCount: sm.get(b._id) || 0,
+    }));
   }
 
   return sendSuccess(res, { data });

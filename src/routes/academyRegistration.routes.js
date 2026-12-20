@@ -1,7 +1,7 @@
 const express = require('express');
 const { body } = require('express-validator');
 const rateLimit = require('express-rate-limit');
-const { registerAcademy, parseSports } = require('../controllers/academyRegistration.controller');
+const { registerAcademy, parseSports, parseBranches } = require('../controllers/academyRegistration.controller');
 const validate = require('../middleware/validate');
 const { uploadAcademyLogo } = require('../config/cloudinary');
 
@@ -37,6 +37,11 @@ const registerValidators = [
     if (list.length === 0) throw new Error('يجب اختيار رياضة واحدة على الأقل');
     if (list.length > 20) throw new Error('عدد الرياضات كبير جداً');
     if (list.some((s) => s.length < 2 || s.length > 60)) throw new Error('اسم الرياضة غير صحيح');
+    return true;
+  }),
+  // الفروع (اختيارية): أول عنصر = الفرع الرئيسي.
+  body('branches').optional({ nullable: true }).custom((value) => {
+    parseBranches(value);
     return true;
   }),
   body('password')

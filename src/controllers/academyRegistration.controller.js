@@ -35,6 +35,36 @@ const parseSports = (sports, sport) => {
   return out;
 };
 const TRIAL_MAX_PLAYERS = 25;
+const MAX_REGISTRATION_BRANCHES = 20;
+
+/**
+ * فروع الأكاديمية من فورم التسجيل (اختيارية): branches = قائمة أو نص JSON
+ * لعناصر { name, address?, phone? }. أول عنصر = الفرع الرئيسي.
+ * بيرجّع [] لو مفيش فروع (السلوك القديم: "الفرع الرئيسي" بعنوان المدينة)،
+ * ويرمي Error برسالة عربية لو البيانات غلط.
+ */
+const parseBranches = (raw) => {
+  if (raw === undefined || raw === null || raw === '') return [];
+  let list = raw;
+  if (typeof raw === 'string') {
+    try { list = JSON.parse(raw); } catch (_) { throw new Error('بيانات الفروع غير صحيحة'); }
+  }
+  if (!Array.isArray(list)) throw new Error('بيانات الفروع غير صحيحة');
+  if (list.length > MAX_REGISTRATION_BRANCHES) throw new Error(`الحد الأقصى ${MAX_REGISTRATION_BRANCHES} فرع عند التسجيل — تقدر تضيف الباقي بعدين`);
+  const seen = new Set();
+  return list.map((item) => {
+    const name = String((item && item.name) ?? '').trim();
+    const address = String((item && item.address) ?? '').trim();
+    const phone = String((item && item.phone) ?? '').trim();
+    if (name.length < 2 || name.length > 100) throw new Error('اسم الفرع يجب أن يكون بين 2 و 100 حرف');
+    if (address.length > 300) throw new Error('عنوان الفرع طويل جداً');
+    if (phone.length > 30) throw new Error('رقم تليفون الفرع طويل جداً');
+    const key = name.toLowerCase();
+    if (seen.has(key)) throw new Error(`اسم الفرع "${name}" متكرر`);
+    seen.add(key);
+    return { name, address, phone };
+  });
+};
 
 // POST /api/v1/register-academy  (عام) — تسجيل ذاتي لأكاديمية جديدة.
 // ينشئ تلقائياً: Academy + User(academy_admin) + AcademySubscription(trial).
@@ -42,6 +72,8 @@ const TRIAL_MAX_PLAYERS = 25;
 const registerAcademy = async (req, res, next) => {
   const { academyName, adminName, phone, email, city, sport, sports, password, currency } =
     req.body;
+  // الفروع اتراجعت في الـ validator؛ هنا بس بنحوّلها.
+  const branchInputs = parseBranches(req.body.branches);
 
   // منع تكرار البريد قبل أي إنشاء.
   const existing = await User.findOne({ email: String(email).toLowerCase().trim() });
@@ -53,6 +85,7 @@ const registerAcademy = async (req, res, next) => {
   let academy;
   let user;
   let mainBranch;
+  let branches = [];
   try {
     // 1) الأكاديمية
     academy = await Academy.create({
@@ -67,7 +100,20 @@ const registerAcademy = async (req, res, next) => {
     });
 
     // 1.5) الفرع الرئيسي (كل بيانات الأكاديمية بتتربط بيه لحد ما تضيف فروع تانية)
-    mainBranch = await ensureMainBranch(academy._id, { address: city || '', phone: phone || '' });
+    // لو اختار فروع في الفورم: أولها الرئيسي بالاسم والعنوان اللي كتبهم، والباقي بالترتيب.
+    const [mainInput, ...extraInputs] = branchInputs;
+    mainBranch = await ensureMainBranch(academy._id, {
+      name: mainInput?.name,
+      address: mainInput?.address || city || '',
+      phone: mainInput?.phone || phone || '',
+    });
+    branches = [mainBranch];
+    for (let i = 0; i < extraInputs.length; i++) {
+      const b = extraInputs[i];
+      branches.push(await Branch.create({
+        academyId: academy._id, name: b.name, address: b.address, phone: b.phone, isMain: false, order: i + 1,
+      }));
+    }
 
     // 2) مدير الأكاديمية
     user = await User.create({
@@ -133,18 +179,16 @@ const registerAcademy = async (req, res, next) => {
       created_at: user.created_at,
       branch_access: 'all',
       branch_ids: [],
-      branches: mainBranch
-        ? [{
-          _id: String(mainBranch._id),
-          name: mainBranch.name,
-          is_main: true,
-          address: mainBranch.address || '',
-          phone: mainBranch.phone || '',
-          whatsapp: mainBranch.whatsapp || '',
-        }]
-        : [],
+      branches: branches.filter(Boolean).map((b) => ({
+        _id: String(b._id),
+        name: b.name,
+        is_main: Boolean(b.isMain),
+        address: b.address || '',
+        phone: b.phone || '',
+        whatsapp: b.whatsapp || '',
+      })),
     },
   });
 };
 
-module.exports = { registerAcademy, parseSports };
+module.exports = { registerAcademy, parseSports, parseBranches };
