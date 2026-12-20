@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 // سجل راتب شهري لكل موظف. نحفظ "لقطة" (snapshot) من بيانات الموظف وقت التوليد
 // حتى لا يتأثر تاريخ الرواتب بأي تعديل لاحق على بيانات الموظف، ويمكن إعادة
@@ -122,6 +123,9 @@ const payrollSchema = new mongoose.Schema(
 payrollSchema.index({ staffId: 1, month: 1 }, { unique: true });
 payrollSchema.index({ academyId: 1, month: 1 });
 payrollSchema.index({ 'advanceDeductions.advanceId': 1 }, { sparse: true });
+
+// الفروع: فرع الموظف وقت المرتب.
+payrollSchema.plugin(branchPlugin, { from: 'staff', localField: 'staffId' });
 
 const Payroll = mongoose.model('Payroll', payrollSchema);
 module.exports = Payroll;

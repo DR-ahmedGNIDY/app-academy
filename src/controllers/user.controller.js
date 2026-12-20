@@ -5,6 +5,31 @@ const { sendSuccess } = require('../utils/apiResponse');
 const logger = require('../utils/logger');
 const { logActivity } = require('../utils/activityLogger');
 const ADMIN_PERMISSIONS = require('../constants/permissions');
+const Branch = require('../models/branch.model');
+
+/**
+ * فروع الموظف بعد التحقق. academy_admin دايماً كل الفروع.
+ * - لا branchAccess ولا branchIds في الطلب → يفضل اللي عنده (current) زي ما هو.
+ * - 'selected' → فرع واحد على الأقل، وكلهم تبع نفس الأكاديمية ونشطين.
+ * بيرجّع { branchAccess, branchIds } أو يرمي AppError 400.
+ */
+async function resolveBranchAccessInput({ role, branchAccess, branchIds, academyId, current }) {
+  if (role !== 'admin') return { branchAccess: 'all', branchIds: [] };
+  if (branchAccess === undefined && branchIds === undefined && current) {
+    return {
+      branchAccess: current.branchAccess === 'selected' ? 'selected' : 'all',
+      branchIds: current.branchAccess === 'selected' ? (current.branchIds || []) : [],
+    };
+  }
+  const access = branchAccess ?? current?.branchAccess ?? 'all';
+  if (access !== 'selected') return { branchAccess: 'all', branchIds: [] };
+
+  const ids = [...new Set((branchIds ?? current?.branchIds ?? []).map(String))];
+  if (ids.length === 0) throw new AppError('اختر فرعاً واحداً على الأقل للموظف', 400);
+  const count = await Branch.countDocuments({ _id: { $in: ids }, academyId, isActive: true });
+  if (count !== ids.length) throw new AppError('فرع غير صحيح أو موقوف', 400);
+  return { branchAccess: 'selected', branchIds: ids };
+}
 
 /**
  * يتحقق أن مدير الأكاديمية يتعامل مع حساب داخل أكاديميته فقط، وأن الحساب
@@ -35,7 +60,9 @@ const denyIfOutOfScope = (req, targetUser, { allowSelf = true } = {}) => {
  * و admin (مشرف بصلاحيات دقيقة اختيارية).
  */
 const createUser = async (req, res, next) => {
-  const { name, email, password, academyId, role: requestedRole, permissions } = req.body;
+  const {
+    name, email, password, academyId, role: requestedRole, permissions, branchAccess, branchIds,
+  } = req.body;
   const isAcademyAdmin = req.user.role === 'academy_admin';
 
   // النطاق: academy_admin مقيَّد بأكاديميته هو فقط، بغض النظر عمّا يُرسله في الـ body.
@@ -65,6 +92,9 @@ const createUser = async (req, res, next) => {
   const newPermissions = newRole === 'admin' && Array.isArray(permissions)
     ? permissions.filter((p) => ADMIN_PERMISSIONS.includes(p))
     : [];
+  const branchData = await resolveBranchAccessInput({
+    role: newRole, branchAccess, branchIds, academyId: targetAcademyId,
+  });
   logger.info(`createUser — requestedRole="${requestedRole}" → newRole="${newRole}"`);
 
   const user = await User.create({
@@ -74,6 +104,8 @@ const createUser = async (req, res, next) => {
     role: newRole,
     academyId: targetAcademyId,
     permissions: newPermissions,
+    branchAccess: branchData.branchAccess,
+    branchIds: branchData.branchIds,
   });
 
   logger.info(`User created: ${user.email} for academy ${academy.name} by ${req.user.email}`);
@@ -146,7 +178,7 @@ const updateUser = async (req, res, next) => {
  * الـ API؛ شاشات تطبيق الموظف تتحدّث عند فتحه التالي (/auth/me).
  */
 const updateUserAccess = async (req, res, next) => {
-  const { role: requestedRole, permissions } = req.body;
+  const { role: requestedRole, permissions, branchAccess, branchIds } = req.body;
 
   const user = await User.findById(req.params.id);
   if (!user) {
@@ -180,13 +212,24 @@ const updateUserAccess = async (req, res, next) => {
       : (user.permissions || []);
   }
 
+  const branchData = await resolveBranchAccessInput({
+    role: newRole,
+    branchAccess,
+    branchIds,
+    academyId: user.academyId,
+    // لما الموظف كان مدير أكاديمية، ماعندوش فروع محفوظة يتبني عليها.
+    current: user.role === 'admin' ? user : null,
+  });
+
   user.role = newRole;
   user.permissions = newPermissions;
+  user.branchAccess = branchData.branchAccess;
+  user.branchIds = branchData.branchIds;
   await user.save();
   await user.populate('academyId', 'name');
 
   logger.info(
-    `User access updated: ${user.email} → role=${newRole} perms=[${newPermissions.join(',')}] by ${req.user.email}`
+    `User access updated: ${user.email} → role=${newRole} perms=[${newPermissions.join(',')}] branches=${branchData.branchAccess}${branchData.branchAccess === 'selected' ? `[${branchData.branchIds.length}]` : ''} by ${req.user.email}`
   );
   logActivity(req, {
     actionType: 'UPDATE_USER', entityType: 'USER',

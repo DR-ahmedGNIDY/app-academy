@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 // طلب شراء أنشأه لاعب من متجر أكاديميته. نحتفظ بلقطة (snapshot) لاسم المنتج
 // وسعره وعملته وقت الطلب حتى يبقى السجل صحيحاً لو عُدِّل المنتج أو حُذف لاحقاً.
@@ -50,6 +51,9 @@ const storeOrderSchema = new mongoose.Schema(
 );
 
 storeOrderSchema.index({ academyId: 1, status: 1, created_at: -1 });
+
+// الفروع: فرع اللاعب وقت الطلب.
+storeOrderSchema.plugin(branchPlugin, { from: 'player', localField: 'playerId' });
 
 const StoreOrder = mongoose.model('StoreOrder', storeOrderSchema);
 module.exports = StoreOrder;

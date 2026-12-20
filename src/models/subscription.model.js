@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 const { PAYMENT_METHODS, paymentState } = require('../utils/subscriptionPayments');
 const { FREEZE_REASONS, freezeState } = require('../utils/subscriptionFreeze');
 
@@ -186,6 +187,9 @@ subscriptionSchema.index({ academyId: 1, paidAmount: 1 });
 // صفحة الإيصال العامة تبحث بالـ token، ومهمة التنظيف بتاريخ الانتهاء.
 subscriptionSchema.index({ 'payments.shareToken': 1 }, { sparse: true });
 subscriptionSchema.index({ 'payments.shareExpiresAt': 1 }, { sparse: true });
+
+// الفروع: فرع اللاعب وقت الاشتراك (يفضل كده حتى لو اللاعب اتنقل).
+subscriptionSchema.plugin(branchPlugin, { from: 'player', localField: 'playerId' });
 
 const Subscription = mongoose.model('Subscription', subscriptionSchema);
 module.exports = Subscription;

@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 const groupSchema = new mongoose.Schema(
   {
@@ -73,6 +74,9 @@ const groupSchema = new mongoose.Schema(
 
 groupSchema.index({ academyId: 1 });
 groupSchema.index({ academyId: 1, order: 1 });
+
+// الفروع: المجموعة تابعة لفرع.
+groupSchema.plugin(branchPlugin, { from: 'academy' });
 
 const Group = mongoose.model('Group', groupSchema);
 module.exports = Group;

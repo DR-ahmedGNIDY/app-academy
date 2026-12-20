@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 // سجل النشاط: يحفظ كل عملية يقوم بها مستخدمو الأكاديمية مع اسم المستخدم.
 const activitySchema = new mongoose.Schema(
@@ -48,6 +49,8 @@ const activitySchema = new mongoose.Schema(
         'CREATE_STORE_ORDER', 'UPDATE_STORE_ORDER',
         // المباريات (Matches)
         'CREATE_MATCH', 'UPDATE_MATCH', 'DELETE_MATCH',
+        // الفروع (Branches)
+        'CREATE_BRANCH', 'UPDATE_BRANCH',
       ],
     },
     entityType: {
@@ -57,7 +60,7 @@ const activitySchema = new mongoose.Schema(
         'PLAYER', 'SUBSCRIPTION', 'EVALUATION', 'ATTENDANCE', 'USER', 'ACADEMY',
         'STAFF', 'STAFF_ATTENDANCE', 'PAYROLL', 'EXPENSE',
         'PLATFORM_SUBSCRIPTION', 'PLAYER_ACCOUNT', 'GROUP', 'ALBUM',
-        'PRODUCT', 'STORE_ORDER', 'MATCH',
+        'PRODUCT', 'STORE_ORDER', 'MATCH', 'BRANCH',
       ],
     },
     entityId: {
@@ -86,6 +89,9 @@ const activitySchema = new mongoose.Schema(
 );
 
 activitySchema.index({ academyId: 1, createdAt: -1 });
+
+// الفروع: فرع العملية (الكود بيحدده؛ فاضي = على مستوى الأكاديمية).
+activitySchema.plugin(branchPlugin, { from: 'none' });
 
 const Activity = mongoose.model('Activity', activitySchema);
 module.exports = Activity;

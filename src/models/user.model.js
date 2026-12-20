@@ -47,6 +47,18 @@ const userSchema = new mongoose.Schema(
         return this.role === 'academy_admin' || this.role === 'admin';
       },
     },
+    // فروع الموظف (role='admin'): 'all' = كل الفروع، وأي فرع يتفتح بعد كده.
+    // 'selected' = الفروع اللي في branchIds بس. academy_admin و super_admin دايماً كل الفروع.
+    // نفس الصلاحيات (permissions) بتشتغل على كل فروعه.
+    branchAccess: {
+      type: String,
+      enum: { values: ['all', 'selected'], message: 'نوع الوصول للفروع غير صحيح' },
+      default: 'all',
+    },
+    branchIds: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Branch' }],
+      default: [],
+    },
     isActive: {
       type: Boolean,
       default: true,

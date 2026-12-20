@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 // سجل حضور اللاعب. نُخزّن سجلات "الحضور" فقط — الغياب يُحسب اشتقاقاً في التقارير
 // من خلال مقارنة أيام تدريب اللاعب (attendanceDays) بأيام الحضور المسجّلة، حتى
@@ -106,6 +107,9 @@ attendanceSchema.index({ playerId: 1, date: 1 }, { unique: true });
 attendanceSchema.index({ academyId: 1, date: 1 });
 attendanceSchema.index({ ratingRequestSentAt: 1, timestamp: 1 });
 attendanceSchema.index({ academyId: 1, sport: 1, date: 1 });
+
+// الفروع: فرع اللاعب وقت الحضور.
+attendanceSchema.plugin(branchPlugin, { from: 'player', localField: 'playerId' });
 
 const Attendance = mongoose.model('Attendance', attendanceSchema);
 module.exports = Attendance;

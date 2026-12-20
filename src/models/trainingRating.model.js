@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 // تقييم اللاعب للتمرين الذي حضره — تقييم واحد لكل سجل حضور.
 const trainingRatingSchema = new mongoose.Schema(
@@ -35,5 +36,8 @@ const trainingRatingSchema = new mongoose.Schema(
 
 trainingRatingSchema.index({ attendanceId: 1 }, { unique: true });
 trainingRatingSchema.index({ academyId: 1, date: -1 });
+
+// الفروع: فرع اللاعب وقت التمرين.
+trainingRatingSchema.plugin(branchPlugin, { from: 'player', localField: 'playerId' });
 
 module.exports = mongoose.model('TrainingRating', trainingRatingSchema);

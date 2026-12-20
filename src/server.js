@@ -44,6 +44,7 @@ const storeRoutes = require('./routes/store.routes');
 const matchRoutes = require('./routes/match.routes');
 const tournamentRoutes = require('./routes/tournament.routes');
 const trainingRatingRoutes = require('./routes/trainingRating.routes');
+const branchRoutes = require('./routes/branch.routes');
 const { startTrainingRatingScheduler } = require('./utils/trainingRatingScheduler');
 const { startMatchAttendanceScheduler } = require('./utils/matchAttendanceScheduler');
 
@@ -111,6 +112,7 @@ app.use('/api/v1/auth', authRoutes);
 // تسجيل ذاتي لأكاديمية جديدة (عام) — منصة Nosait SaaS.
 app.use('/api/v1/register-academy', academyRegistrationRoutes);
 app.use('/api/v1/academies', academyRoutes);
+app.use('/api/v1/branches', branchRoutes);
 app.use('/api/v1/users', userRoutes);
 app.use('/api/v1/players', playerRoutes);
 app.use('/api/v1/groups', groupRoutes);

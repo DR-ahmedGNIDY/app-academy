@@ -82,6 +82,12 @@ const match = (f) => String(f._id) === String(card._id) && String(f.userId ?? ca
   && (!f.expiresAt || card.expiresAt > f.expiresAt.$gt);
 const lean = (v) => ({ lean: async () => v });
 
+// الفروع: مفيش قاعدة بيانات هنا — الكاش بيرجّع فرع ثابت بدل ما يستعلم
+// (التعبئة التلقائية لـ branchId بتشتغل جوّه validate).
+const branchCache = require('../src/utils/branchCache');
+const testBranchId = oid();
+branchCache.getAcademyBranchInfo = async () => ({ mainBranchId: testBranchId, count: 1 });
+
 beforeEach(() => {
   active = true;
   activities = [];
@@ -215,6 +221,7 @@ test('confirming a subscription uses the real controller (discount + partial pay
   assert.deepEqual([doc.amount, doc.baseAmount, doc.discount.amount, doc.discount.reason, doc.paidAmount], [450, 500, 50, 'إخوة', 200]);
   assert.equal(r.body.data.action.result.paymentId, String(doc.payments[0]._id));
   assert.equal(activities[0].actionType, 'ADD_SUBSCRIPTION');
+  assert.equal(String(doc.branchId), String(testBranchId)); // الاشتراك اتربط بفرع
 });
 
 // ─── التجميد والمباريات ─────────────────────────────────────────────────────

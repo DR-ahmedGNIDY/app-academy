@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 // إشعار دائم موجّه لمستلم واحد: إما أكاديمية (User) أو لاعب (PlayerAccount).
 // يُنشأ عند: رسالة جديدة، حضور، غياب، تقييم، تجديد اشتراك، قرب انتهاء الاشتراك.
@@ -63,6 +64,9 @@ const notificationSchema = new mongoose.Schema(
 
 notificationSchema.index({ recipientType: 1, recipientId: 1, isRead: 1, createdAt: -1 });
 notificationSchema.index({ academyId: 1, createdAt: -1 });
+
+// الفروع: فرع الإشعار (الكود بيحدده؛ فاضي = على مستوى الأكاديمية).
+notificationSchema.plugin(branchPlugin, { from: 'none' });
 
 const Notification = mongoose.model('Notification', notificationSchema);
 module.exports = Notification;

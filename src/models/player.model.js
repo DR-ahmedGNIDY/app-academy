@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 const playerSchema = new mongoose.Schema(
   {
@@ -162,6 +163,9 @@ playerSchema.pre('validate', async function (next) {
   }
   next();
 });
+
+// الفروع: فرع اللاعب: فرع مجموعته، أو الفرع الرئيسي.
+playerSchema.plugin(branchPlugin, { from: 'academy', groupField: 'groupId' });
 
 const Player = mongoose.model('Player', playerSchema);
 module.exports = Player;

@@ -19,6 +19,18 @@ const router = express.Router();
 
 // ─── Validators ──────────────────────────────────────────────────────────────
 
+// فروع الموظف — التحقق من إنها تبع الأكاديمية ونشطة بيتم في الـ controller.
+const branchAccessValidators = [
+  body('branchAccess')
+    .optional()
+    .isIn(['all', 'selected']).withMessage('نوع الوصول للفروع غير صحيح'),
+  body('branchIds')
+    .optional()
+    .isArray({ max: 200 }).withMessage('قائمة الفروع غير صحيحة'),
+  body('branchIds.*')
+    .isMongoId().withMessage('معرّف فرع غير صحيح'),
+];
+
 const createUserValidators = [
   body('name')
     .notEmpty().withMessage('الاسم مطلوب')
@@ -42,6 +54,7 @@ const createUserValidators = [
   body('permissions.*')
     .optional()
     .isIn(ADMIN_PERMISSIONS).withMessage('صلاحية غير صحيحة'),
+  ...branchAccessValidators,
 ];
 
 const updateUserValidators = [
@@ -65,6 +78,7 @@ const updateAccessValidators = [
   body('permissions.*')
     .optional()
     .isIn(ADMIN_PERMISSIONS).withMessage('صلاحية غير صحيحة'),
+  ...branchAccessValidators,
 ];
 
 const mongoIdParam = (paramName) =>

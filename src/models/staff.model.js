@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 const WEEKDAYS = ['السبت', 'الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
 
@@ -118,6 +119,9 @@ staffSchema.index({ academyId: 1 });
 staffSchema.index({ academyId: 1, isActive: 1 });
 
 staffSchema.statics.WEEKDAYS = WEEKDAYS;
+
+// الفروع: الفرع الأساسي للموظف (المرتب بيتحسب عليه).
+staffSchema.plugin(branchPlugin, { from: 'academy' });
 
 const Staff = mongoose.model('Staff', staffSchema);
 module.exports = Staff;

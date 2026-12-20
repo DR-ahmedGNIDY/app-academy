@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 // طلب تسجيل لاعب من الفورم الأونلاين العام (/join/:code). المدير يقبله
 // (فيُنشأ اللاعب بنفس منطق إضافة لاعب) أو يرفضه.
@@ -40,5 +41,8 @@ const registrationRequestSchema = new mongoose.Schema(
 
 registrationRequestSchema.index({ academyId: 1, status: 1, created_at: -1 });
 registrationRequestSchema.index({ academyId: 1, parentPhone: 1 });
+
+// الفروع: طلب التسجيل الأونلاين لفرع معيّن.
+registrationRequestSchema.plugin(branchPlugin, { from: 'academy' });
 
 module.exports = mongoose.model('RegistrationRequest', registrationRequestSchema);

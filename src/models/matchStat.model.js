@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 // إحصائيات لاعب في مباراة واحدة. stats = حقول قالب رياضة المباراة
 // (utils/matchStatsCatalog) بعد التنظيف.
@@ -34,5 +35,8 @@ const matchStatSchema = new mongoose.Schema(
 matchStatSchema.index({ matchId: 1, playerId: 1 }, { unique: true });
 matchStatSchema.index({ academyId: 1, sport: 1, playerId: 1 });
 matchStatSchema.index({ playerId: 1, matchDate: -1 });
+
+// الفروع: فرع اللاعب وقت المباراة.
+matchStatSchema.plugin(branchPlugin, { from: 'player', localField: 'playerId' });
 
 module.exports = mongoose.model('MatchStat', matchStatSchema);

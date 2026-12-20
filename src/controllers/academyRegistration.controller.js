@@ -1,6 +1,8 @@
 const Academy = require('../models/academy.model');
 const User = require('../models/user.model');
 const AcademySubscription = require('../models/academySubscription.model');
+const Branch = require('../models/branch.model');
+const { ensureMainBranch } = require('../utils/branchCache');
 const AppError = require('../utils/AppError');
 const { generateToken, generateRefreshToken } = require('../utils/jwt');
 const { deleteImage } = require('../config/cloudinary');
@@ -50,6 +52,7 @@ const registerAcademy = async (req, res, next) => {
 
   let academy;
   let user;
+  let mainBranch;
   try {
     // 1) الأكاديمية
     academy = await Academy.create({
@@ -62,6 +65,9 @@ const registerAcademy = async (req, res, next) => {
       logo_url: req.file ? req.file.path : null,
       logo_public_id: req.file ? req.file.filename : null,
     });
+
+    // 1.5) الفرع الرئيسي (كل بيانات الأكاديمية بتتربط بيه لحد ما تضيف فروع تانية)
+    mainBranch = await ensureMainBranch(academy._id, { address: city || '', phone: phone || '' });
 
     // 2) مدير الأكاديمية
     user = await User.create({
@@ -102,6 +108,7 @@ const registerAcademy = async (req, res, next) => {
   } catch (err) {
     // تنظيف عند الفشل حتى لا تبقى بيانات ناقصة.
     if (user) await User.deleteOne({ _id: user._id }).catch(() => {});
+    if (academy) await Branch.deleteMany({ academyId: academy._id }).catch(() => {});
     if (academy) await Academy.deleteOne({ _id: academy._id }).catch(() => {});
     if (req.file && req.file.filename) await deleteImage(req.file.filename).catch(() => {});
     return next(err);
@@ -124,6 +131,18 @@ const registerAcademy = async (req, res, next) => {
       academy_id: academy._id.toString(),
       academy_name: academy.name,
       created_at: user.created_at,
+      branch_access: 'all',
+      branch_ids: [],
+      branches: mainBranch
+        ? [{
+          _id: String(mainBranch._id),
+          name: mainBranch.name,
+          is_main: true,
+          address: mainBranch.address || '',
+          phone: mainBranch.phone || '',
+          whatsapp: mainBranch.whatsapp || '',
+        }]
+        : [],
     },
   });
 };

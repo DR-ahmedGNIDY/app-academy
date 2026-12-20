@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 // سلفة موظف/مدرب: تُصرف يوم date وتُخصم من الراتب على installments قسط
 // بدءاً من startMonth. المخصوم فعلياً يُقرأ من Payroll.advanceDeductions.
@@ -63,5 +64,8 @@ const salaryAdvanceSchema = new mongoose.Schema(
 
 salaryAdvanceSchema.index({ academyId: 1, staffId: 1, startMonth: 1 });
 salaryAdvanceSchema.index({ academyId: 1, date: 1 });
+
+// الفروع: فرع الموظف وقت السلفة.
+salaryAdvanceSchema.plugin(branchPlugin, { from: 'staff', localField: 'staffId' });
 
 module.exports = mongoose.model('SalaryAdvance', salaryAdvanceSchema);

@@ -1,4 +1,5 @@
 const Academy = require('../models/academy.model');
+const { ensureMainBranch } = require('../utils/branchCache');
 const AppError = require('../utils/AppError');
 const { sendSuccess } = require('../utils/apiResponse');
 const { deleteImage } = require('../config/cloudinary');
@@ -65,6 +66,9 @@ const createAcademy = async (req, res, next) => {
     logo_url: req.file ? req.file.path : null,
     logo_public_id: req.file ? req.file.filename : null,
   });
+
+  // الفرع الرئيسي من أول لحظة (عنوان وتليفون الأكاديمية).
+  await ensureMainBranch(academy._id, { address: address || '', phone: phone || '' });
 
   logger.info(`Academy created: ${academy.name} by ${req.user.email}`);
   return sendSuccess(res, { data: academy, message: 'تم إنشاء الأكاديمية بنجاح', statusCode: 201 });

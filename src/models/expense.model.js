@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 const CATEGORIES = [
   'rent', 'electricity', 'water', 'sports_equipment',
@@ -66,6 +67,9 @@ expenseSchema.index({ academyId: 1, date: 1 });
 expenseSchema.index({ academyId: 1, category: 1 });
 
 expenseSchema.statics.CATEGORIES = CATEGORIES;
+
+// الفروع: فرع المصروف؛ null صريح = مصروف عام على الأكاديمية.
+expenseSchema.plugin(branchPlugin, { from: 'academy', allowGeneral: true });
 
 const Expense = mongoose.model('Expense', expenseSchema);
 module.exports = Expense;

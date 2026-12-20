@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 const { scoresOf, averageOf, legacyFields } = require('../utils/evaluationCriteria');
 
 // المعرّف الأصلي لمرجع populate لم يُعثر على وثيقته (null) — حتى لا يصل
@@ -130,6 +131,9 @@ evaluationSchema.index({ playerId: 1, evaluationDate: -1 });
 evaluationSchema.index({ academyId: 1, playerId: 1 });
 // تقارير الأكاديمية تفلتر وترتّب بتاريخ التقييم.
 evaluationSchema.index({ academyId: 1, evaluationDate: -1 });
+
+// الفروع: فرع اللاعب وقت التقييم.
+evaluationSchema.plugin(branchPlugin, { from: 'player', localField: 'playerId' });
 
 const Evaluation = mongoose.model('Evaluation', evaluationSchema);
 module.exports = Evaluation;

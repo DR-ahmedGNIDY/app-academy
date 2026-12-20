@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 // سجل حضور/غياب الموظف. على عكس حضور اللاعبين، نُسجّل الغياب صراحةً
 // لأن حساب الراتب يحتاج عدد غياب موثوق لكل شهر.
@@ -59,6 +60,9 @@ const staffAttendanceSchema = new mongoose.Schema(
 
 staffAttendanceSchema.index({ staffId: 1, date: 1 }, { unique: true });
 staffAttendanceSchema.index({ academyId: 1, date: 1 });
+
+// الفروع: فرع الموظف وقت الحضور.
+staffAttendanceSchema.plugin(branchPlugin, { from: 'staff', localField: 'staffId' });
 
 const StaffAttendance = mongoose.model('StaffAttendance', staffAttendanceSchema);
 module.exports = StaffAttendance;

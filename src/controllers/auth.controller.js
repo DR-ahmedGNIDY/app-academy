@@ -2,6 +2,8 @@ const crypto = require('crypto');
 const User = require('../models/user.model');
 const DeviceToken = require('../models/deviceToken.model');
 const AcademySubscription = require('../models/academySubscription.model');
+const Branch = require('../models/branch.model');
+const { getUserBranchAccess } = require('../utils/branchScope');
 const AppError = require('../utils/AppError');
 const { generateToken, generateRefreshToken, verifyRefreshToken } = require('../utils/jwt');
 const { sendSuccess } = require('../utils/apiResponse');
@@ -32,10 +34,36 @@ const buildSubscriptionPayload = async (user) => {
   };
 };
 
+// فروع المستخدم النشطة (كلها، أو فروعه بس لو موظف مقصور) — التطبيق بيبني منها
+// قائمة اختيار الفرع. إضافة بحتة: التطبيقات القديمة بتتجاهلها.
+const buildBranchesPayload = async (user) => {
+  if (!user || user.role === 'super_admin') return [];
+  const academyId = user.academyId ? user.academyId._id || user.academyId : null;
+  if (!academyId) return [];
+  const access = getUserBranchAccess(user);
+  const filter = { academyId, isActive: true };
+  if (!access.all) filter._id = { $in: access.branchIds };
+  const branches = await Branch.find(filter)
+    .sort({ order: 1, created_at: 1 })
+    .select('name isMain address phone whatsapp')
+    .lean();
+  return branches.map((b) => ({
+    _id: String(b._id),
+    name: b.name,
+    is_main: !!b.isMain,
+    address: b.address || '',
+    phone: b.phone || '',
+    whatsapp: b.whatsapp || '',
+  }));
+};
+
+const loadUserExtras = (user) =>
+  Promise.all([buildSubscriptionPayload(user), buildBranchesPayload(user)]);
+
 // بيانات المستخدم في ردود login و GET/PATCH /auth/me — مصدر واحد حتى لا يسقط
 // حقل من رد دون الآخر. permissions تخص دور admin فقط (الفرونت يفتح له الشاشات
 // حسبها)؛ super_admin و academy_admin غير مقيَّدين بها فتُرسل فارغة.
-const buildUserData = (user, subscription) => ({
+const buildUserData = (user, subscription, branches = []) => ({
   _id: user._id,
   name: user.name,
   email: user.email,
@@ -46,6 +74,12 @@ const buildUserData = (user, subscription) => ({
   created_at: user.created_at,
   // اشتراك الأكاديمية (Academy-level) — null لـ super_admin أو بلا وثيقة اشتراك.
   subscription,
+  // الفروع: all لمدير الأكاديمية ولموظف "كل الفروع"؛ selected + branch_ids للمقصور.
+  branch_access: user.role === 'admin' && user.branchAccess === 'selected' ? 'selected' : 'all',
+  branch_ids: user.role === 'admin' && user.branchAccess === 'selected'
+    ? (user.branchIds || []).map(String)
+    : [],
+  branches,
 });
 
 const login = async (req, res, next) => {
@@ -64,7 +98,7 @@ const login = async (req, res, next) => {
   const token = generateToken(user._id, user.tokenVersion || 0);
   const refreshToken = generateRefreshToken(user._id, user.tokenVersion || 0);
 
-  const subscription = await buildSubscriptionPayload(user);
+  const [subscription, branches] = await loadUserExtras(user);
 
   logger.info(`User logged in: ${user.email} [${user.role}]`);
 
@@ -73,7 +107,7 @@ const login = async (req, res, next) => {
     message: 'تم تسجيل الدخول بنجاح',
     token,
     refreshToken,
-    data: buildUserData(user, subscription),
+    data: buildUserData(user, subscription, branches),
   });
 };
 
@@ -85,9 +119,9 @@ const getMe = async (req, res, next) => {
   const user = await User.findById(req.user._id).populate('academyId', 'name');
   if (!user) return next(new AppError('المستخدم غير موجود', 404));
 
-  const subscription = await buildSubscriptionPayload(user);
+  const [subscription, branches] = await loadUserExtras(user);
 
-  return sendSuccess(res, { data: buildUserData(user, subscription) });
+  return sendSuccess(res, { data: buildUserData(user, subscription, branches) });
 };
 
 // PATCH /api/v1/auth/me — current user updates own profile (name only)
@@ -99,13 +133,13 @@ const updateMe = async (req, res, next) => {
   if (name) user.name = name;
   await user.save();
 
-  const subscription = await buildSubscriptionPayload(user);
+  const [subscription, branches] = await loadUserExtras(user);
 
   logger.info(`Profile updated for user: ${user.email}`);
 
   return sendSuccess(res, {
     message: 'تم تحديث البيانات بنجاح',
-    data: buildUserData(user, subscription),
+    data: buildUserData(user, subscription, branches),
   });
 };
 

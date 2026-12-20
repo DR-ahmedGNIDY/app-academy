@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const branchPlugin = require('./plugins/branchPlugin');
 
 // مباراة (جدولة + تذكير) — بدون نتيجة أو فريق خصم أو حالة دورة حياة.
 const matchSchema = new mongoose.Schema(
@@ -109,6 +110,9 @@ const matchSchema = new mongoose.Schema(
 
 matchSchema.index({ academyId: 1 });
 matchSchema.index({ academyId: 1, date: 1 });
+
+// الفروع: فرع المباراة (اختياري)؛ null صريح = على مستوى الأكاديمية.
+matchSchema.plugin(branchPlugin, { from: 'academy', allowGeneral: true });
 
 const Match = mongoose.model('Match', matchSchema);
 module.exports = Match;
